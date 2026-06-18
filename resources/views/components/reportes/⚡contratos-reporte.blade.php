@@ -69,8 +69,7 @@ new class extends Component
     /**
      * Get the color class based on the saldo percentage.
      * Green: > 50% remaining
-     * Yellow: 30% - 50% remaining
-     * Red: < 30% remaining
+     * Red: <= 50% remaining
      */
     public function getColorClass(float $valorInicial, float $saldo): string
     {
@@ -82,8 +81,6 @@ new class extends Component
 
         if ($porcentaje > 50) {
             return 'text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-900/20';
-        } elseif ($porcentaje > 30) {
-            return 'text-yellow-600 dark:text-yellow-400 bg-yellow-50 dark:bg-yellow-900/20';
         } else {
             return 'text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20';
         }
@@ -102,8 +99,6 @@ new class extends Component
 
         if ($porcentaje > 50) {
             return 'bg-green-500';
-        } elseif ($porcentaje > 30) {
-            return 'bg-yellow-500';
         } else {
             return 'bg-red-500';
         }
@@ -140,12 +135,8 @@ new class extends Component
                 <span class="text-sm text-gray-600 dark:text-gray-400">Saldo > 50%</span>
             </div>
             <div class="flex items-center gap-2">
-                <span class="w-3 h-3 rounded-full bg-yellow-500"></span>
-                <span class="text-sm text-gray-600 dark:text-gray-400">Saldo 30% - 50%</span>
-            </div>
-            <div class="flex items-center gap-2">
                 <span class="w-3 h-3 rounded-full bg-red-500"></span>
-                <span class="text-sm text-gray-600 dark:text-gray-400">Saldo < 30%</span>
+                <span class="text-sm text-gray-600 dark:text-gray-400">Saldo ≤ 50%</span>
             </div>
         </div>
 

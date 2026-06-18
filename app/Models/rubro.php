@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class rubro extends Model
 {
@@ -10,4 +11,9 @@ class rubro extends Model
         'codigo_rubro',
         'nombre_rubro',
     ];
+
+    public function usos(): HasMany
+    {
+        return $this->hasMany(uso::class);
+    }
 }

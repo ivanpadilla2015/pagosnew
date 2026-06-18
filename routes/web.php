@@ -1,6 +1,8 @@
 <?php
 
 use App\Http\Controllers\ImportrubroController;
+use App\Models\TramitePago;
+use App\Services\PlantillaWordService;
 use App\Support\DataFeed;
 use Illuminate\Support\Facades\Route;
 
@@ -26,8 +28,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('otros/rubros/import', [ImportrubroController::class, 'importRubros'])->name('rubros.import.post');
     Route::post('otros/usos/import', [ImportrubroController::class, 'importUsos'])->name('usos.import.post');
     // Route::view('otros/dependencias', 'pages.dependencias.index')->name('dependencias');
-    
-    //contratos
+
+    // contratos
     Route::livewire('contratos/tipocontratos', 'contratos.tipocontratos')->name('tipocontratos');
     Route::livewire('contratos/contratos', 'contratos.contrato')->name('contratos');
 
@@ -37,21 +39,23 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // Reportes
     Route::livewire('reportes/contratos', 'reportes.contratos-reporte')->name('reportes.contratos');
 
+    // Pagos
+    Route::livewire('pagos/facturas', 'pagos.pago-factura')->name('pagos.facturas');
+
     // Trámites de pago
     Route::livewire('tramites/pagos', 'tramite-pagos.tramite-pago')->name('tramite-pagos');
 
     // Admin: Documentos plantilla
     Route::livewire('admin/plantilla-documentos', 'admin.plantilla-documentos')->name('admin.plantilla-documentos');
 
-    Route::get('tramites/pagos/{tramitePago}/download-plantilla', function (\App\Models\TramitePago $tramitePago) {
-        $service = new \App\Services\PlantillaWordService($tramitePago);
-        $filename = 'GF-FO-36_Plantilla_' . $tramitePago->id . '_' . now()->format('Ymd_His') . '.docx';
-        $tempPath = storage_path('app/' . $filename);
+    Route::get('tramites/pagos/{tramitePago}/download-plantilla', function (TramitePago $tramitePago) {
+        $service = new PlantillaWordService($tramitePago);
+        $filename = 'GF-FO-36_Plantilla_'.$tramitePago->id.'_'.now()->format('Ymd_His').'.docx';
+        $tempPath = storage_path('app/'.$filename);
         $service->saveToFile($tempPath);
 
         return response()->download($tempPath, $filename)->deleteFileAfterSend(true);
     })->name('tramite-pagos.download-plantilla');
-
 
 });
 

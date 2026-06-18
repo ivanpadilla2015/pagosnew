@@ -25,6 +25,9 @@ new class extends Component
 
     // Campo principal
     public $contrato_id;
+    public $numcontrato = '';
+    public $contrato_encontrado = false;
+    public $resultados_busqueda = [];
 
     // Encabezado del pago
     public $fecha_tramite;
@@ -126,6 +129,46 @@ new class extends Component
         return Contrato::with(['proveedor'])->orderBy('numcontrato')->get();
     }
 
+    public function buscarContrato()
+    {
+        if (strlen($this->numcontrato) < 2) {
+            $this->resultados_busqueda = [];
+            $this->contrato_encontrado = false;
+            return;
+        }
+
+        $this->resultados_busqueda = Contrato::with(['proveedor'])
+            ->where('numcontrato', 'like', '%' . $this->numcontrato . '%')
+            ->limit(10)
+            ->get()
+            ->toArray();
+    }
+
+    public function seleccionarContrato($contratoId)
+    {
+        $contrato = Contrato::with(['proveedor'])->find($contratoId);
+        if ($contrato) {
+            $this->contrato_id = $contrato->id;
+            $this->numcontrato = $contrato->numcontrato;
+            $this->contrato_encontrado = true;
+            $this->resultados_busqueda = [];
+
+            $this->valor_inicial_contrato = $contrato->valor_poliza_asegurado ?? 0;
+            $this->fecha_legalizacion = $contrato->fechacontrato?->format('Y-m-d');
+            $this->fecha_finalizacion = $contrato->fecha_fin_contrato?->format('Y-m-d');
+            $this->poliza_cumplimiento_numero = $contrato->numero_poliza;
+            $this->poliza_cumplimiento_valor = $contrato->valor_poliza_asegurado;
+            $this->poliza_cumplimiento_inicio = $contrato->fecha_poliza_inicio?->format('Y-m-d');
+            $this->poliza_cumplimiento_fin = $contrato->fecha_poliza_fin?->format('Y-m-d');
+            $this->cuenta_bancaria_entidad = $contrato->proveedor->cuenta_bancaria ?? '';
+            $this->numero_cuenta = $contrato->proveedor->numero_cuenta ?? '';
+            $this->valor_total_contrato = $contrato->valor_poliza_asegurado ?? 0;
+
+            $ultimoPago = TramitePago::where('contrato_id', $contrato->id)->max('numero_pago');
+            $this->numero_pago = ($ultimoPago ?? 0) + 1;
+        }
+    }
+
     public function sortBy($field)
     {
         if ($this->sortField === $field) {
@@ -169,33 +212,11 @@ new class extends Component
         $this->showFormModal = true;
     }
 
-    public function updatedContratoId($value)
-    {
-        if ($value) {
-            $contrato = Contrato::with(['proveedor'])->find($value);
-            if ($contrato) {
-                $this->valor_inicial_contrato = $contrato->valor_poliza_asegurado ?? 0;
-                $this->fecha_legalizacion = $contrato->fechacontrato?->format('Y-m-d');
-                $this->fecha_finalizacion = $contrato->fecha_fin_contrato?->format('Y-m-d');
-                $this->poliza_cumplimiento_numero = $contrato->numero_poliza;
-                $this->poliza_cumplimiento_valor = $contrato->valor_poliza_asegurado;
-                $this->poliza_cumplimiento_inicio = $contrato->fecha_poliza_inicio?->format('Y-m-d');
-                $this->poliza_cumplimiento_fin = $contrato->fecha_poliza_fin?->format('Y-m-d');
-                $this->cuenta_bancaria_entidad = $contrato->proveedor->cuenta_bancaria ?? '';
-                $this->numero_cuenta = $contrato->proveedor->numero_cuenta ?? '';
-                $this->valor_total_contrato = $contrato->valor_poliza_asegurado ?? 0;
-
-                // Incrementar número de pago
-                $ultimoPago = TramitePago::where('contrato_id', $value)->max('numero_pago');
-                $this->numero_pago = ($ultimoPago ?? 0) + 1;
-            }
-        }
-    }
-
     public function store()
     {
         $this->validate([
             'contrato_id' => 'required|exists:contratos,id',
+            'numcontrato' => 'required|string',
             'fecha_tramite' => 'required|date',
             'numero_pago' => 'required|integer|min:1',
             'valor_pago_solicitado' => 'required|numeric|min:0',
@@ -212,9 +233,11 @@ new class extends Component
 
     public function edit($id)
     {
-        $tramite = TramitePago::with(['documentos'])->findOrFail($id);
+        $tramite = TramitePago::with(['documentos', 'contrato'])->findOrFail($id);
         $this->tramite_pago_id = $tramite->id;
         $this->contrato_id = $tramite->contrato_id;
+        $this->numcontrato = $tramite->contrato->numcontrato ?? '';
+        $this->contrato_encontrado = true;
         $this->fecha_tramite = $tramite->fecha_tramite?->format('Y-m-d');
         $this->numero_pago = $tramite->numero_pago;
         $this->valor_pago_solicitado = $tramite->valor_pago_solicitado;
@@ -289,6 +312,7 @@ new class extends Component
     {
         $this->validate([
             'contrato_id' => 'required|exists:contratos,id',
+            'numcontrato' => 'required|string',
             'fecha_tramite' => 'required|date',
             'numero_pago' => 'required|integer|min:1',
             'valor_pago_solicitado' => 'required|numeric|min:0',
@@ -519,6 +543,9 @@ new class extends Component
     private function resetInputFields(): void
     {
         $this->reset();
+        $this->numcontrato = '';
+        $this->contrato_encontrado = false;
+        $this->resultados_busqueda = [];
         $this->documentos_soporte = [];
         $this->documentos_expediente = [];
     }
@@ -646,15 +673,43 @@ new class extends Component
                     </div>
 
                     {{-- Selección de Contrato --}}
-                    <div class="mb-6">
+                    <div class="mb-6" x-data="{ open: false }" @click.away="open = false">
                         <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Contrato <span class="text-red-500">*</span></label>
-                        <select wire:model.live="contrato_id" class="w-full form-select rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 focus:border-violet-500 focus:ring-violet-500">
-                            <option value="">Seleccione un contrato...</option>
-                            @foreach ($this->contratos as $c)
-                                <option value="{{ $c->id }}">{{ $c->numcontrato }} - {{ $c->proveedor->nombre ?? '' }}</option>
-                            @endforeach
-                        </select>
+                        <div class="relative">
+                            <input type="text" wire:model.live="numcontrato" 
+                                wire:keydown.debounce.300ms="buscarContrato"
+                                @focus="open = true"
+                                @keydown.escape="open = false"
+                                class="w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 focus:border-violet-500 focus:ring-violet-500"
+                                placeholder="Digite el número del contrato..."
+                                autocomplete="off" />
+                            
+                            @if ($contrato_encontrado)
+                                <div class="mt-1 flex items-center gap-2 text-sm text-green-600 dark:text-green-400">
+                                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                                        <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/>
+                                    </svg>
+                                    Contrato encontrado
+                                </div>
+                            @endif
+
+                            @if (count($resultados_busqueda) > 0 && !$contrato_encontrado)
+                                <div class="absolute z-10 w-full mt-1 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md shadow-lg max-h-60 overflow-auto">
+                                    @foreach ($resultados_busqueda as $resultado)
+                                        <button type="button" 
+                                            wire:click="seleccionarContrato({{ $resultado['id'] }})"
+                                            @click="open = false"
+                                            class="w-full px-4 py-2 text-left hover:bg-violet-50 dark:hover:bg-violet-900/20 border-b border-gray-100 dark:border-gray-600 last:border-0">
+                                            <div class="font-medium text-gray-900 dark:text-gray-100">{{ $resultado['numcontrato'] }}</div>
+                                            <div class="text-sm text-gray-500 dark:text-gray-400">{{ $resultado['proveedor']['nombre'] ?? '-' }}</div>
+                                        </button>
+                                    @endforeach
+                                </div>
+                            @endif
+                        </div>
+                        <input type="hidden" wire:model="contrato_id" />
                         <x-input-error for="contrato_id" />
+                        <x-input-error for="numcontrato" />
                     </div>
 
                     <div class="space-y-6">
