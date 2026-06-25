@@ -14,6 +14,10 @@ return new class extends Migration
         Schema::create('dependencias', function (Blueprint $table) {
             $table->id();
             $table->string('name');
+            $table->string('lugar')->nullable();
+            $table->string('estapilla')->nullable();
+            $table->decimal('porcentaje', 5, 2)->nullable();
+            $table->decimal('base_minima_uvt', 10, 2)->nullable();
             $table->timestamps();
         });
     }

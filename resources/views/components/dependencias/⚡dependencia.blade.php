@@ -2,8 +2,10 @@
 
 use Livewire\Component;
 use App\Models\Dependencia;
+use App\Models\Regional;
 use Livewire\Attributes\Computed;
 use Livewire\WithPagination;
+
 new class extends Component
 {
     use WithPagination;
@@ -14,8 +16,12 @@ new class extends Component
 
     public $dependencia_id;
     public $name;
-    public $cargo;
-   
+    public $regional_id;
+    public $lugar;
+    public $estapilla;
+    public $porcentaje;
+    public $base_minima_uvt;
+
     public $confirmDeleteId = null;
     public $editing = false;
     public $showFormModal = false;
@@ -24,12 +30,20 @@ new class extends Component
     #[Computed]
     public function dependencias()
     {
-        return Dependencia::where('name', 'like', '%' . $this->search . '%')
+        return Dependencia::with('regional')
+            ->where('name', 'like', '%' . $this->search . '%')
+            ->orWhere('lugar', 'like', '%' . $this->search . '%')
             ->orderBy($this->sortField, $this->sortDirection)
             ->paginate(10);
     }
 
-   public function sortBy($field)
+    #[Computed]
+    public function regionals()
+    {
+        return Regional::orderBy('name')->get();
+    }
+
+    public function sortBy($field)
     {
         if ($this->sortField === $field) {
             $this->sortDirection = $this->sortDirection === 'asc' ? 'desc' : 'asc';
@@ -55,7 +69,11 @@ new class extends Component
     {
         $this->validate([
             'name' => 'required|string|max:255',
-            
+            'regional_id' => 'nullable|exists:regionals,id',
+            'lugar' => 'nullable|string|max:255',
+            'estapilla' => 'nullable|string|max:255',
+            'porcentaje' => 'nullable|numeric|min:0|max:100',
+            'base_minima_uvt' => 'nullable|numeric|min:0',
         ]);
 
         Dependencia::create($this->getFormData());
@@ -71,7 +89,11 @@ new class extends Component
         $dependencia = Dependencia::findOrFail($id);
         $this->dependencia_id = $dependencia->id;
         $this->name = $dependencia->name;
-        $this->cargo = $dependencia->cargo;
+        $this->regional_id = $dependencia->regional_id;
+        $this->lugar = $dependencia->lugar;
+        $this->estapilla = $dependencia->estapilla;
+        $this->porcentaje = $dependencia->porcentaje;
+        $this->base_minima_uvt = $dependencia->base_minima_uvt;
 
         $this->editing = true;
         $this->showFormModal = true;
@@ -81,7 +103,11 @@ new class extends Component
     {
         $this->validate([
             'name' => 'required|string|max:255',
-            
+            'regional_id' => 'nullable|exists:regionals,id',
+            'lugar' => 'nullable|string|max:255',
+            'estapilla' => 'nullable|string|max:255',
+            'porcentaje' => 'nullable|numeric|min:0|max:100',
+            'base_minima_uvt' => 'nullable|numeric|min:0',
         ]);
 
         $dependencia = Dependencia::findOrFail($this->dependencia_id);
@@ -117,14 +143,14 @@ new class extends Component
 
     public function updatedShowFormModal($value)
     {
-        if (!$value) {
+        if (! $value) {
             $this->editing = false;
         }
     }
 
     public function updatedShowDeleteModal($value)
     {
-        if (!$value) {
+        if (! $value) {
             $this->confirmDeleteId = null;
         }
     }
@@ -132,7 +158,12 @@ new class extends Component
     private function getFormData(): array
     {
         return [
-            'name' => $this->name,            
+            'name' => $this->name,
+            'regional_id' => $this->regional_id,
+            'lugar' => $this->lugar,
+            'estapilla' => $this->estapilla,
+            'porcentaje' => $this->porcentaje,
+            'base_minima_uvt' => $this->base_minima_uvt,
         ];
     }
 
@@ -140,13 +171,17 @@ new class extends Component
     {
         $this->dependencia_id = null;
         $this->name = null;
-        $this->cargo = null;
+        $this->regional_id = null;
+        $this->lugar = null;
+        $this->estapilla = null;
+        $this->porcentaje = null;
+        $this->base_minima_uvt = null;
     }
 };
 ?>
 
 <div>
-     <div class="px-4 sm:px-6 lg:px-8 py-8 w-full max-w-9xl mx-auto">
+    <div class="px-4 sm:px-6 lg:px-8 py-8 w-full max-w-9xl mx-auto">
         <div class="sm:flex sm:justify-between sm:items-center mb-8">
             <div class="mb-4 sm:mb-0">
                 <h1 class="text-2xl md:text-3xl text-gray-800 dark:text-gray-100 font-bold">Dependencias</h1>
@@ -165,7 +200,7 @@ new class extends Component
                     <x-input
                         type="text"
                         wire:model.live="search"
-                        placeholder="Buscar por nombre..."
+                        placeholder="Buscar por nombre o lugar..."
                     />
                 </div>
                 <x-button wire:click="create">
@@ -186,12 +221,22 @@ new class extends Component
                                     <span class="ml-1">{{ $sortDirection === 'asc' ? '↑' : '↓' }}</span>
                                 @endif
                             </th>
-                            <th wire:click="sortBy('nombre')" class="cursor-pointer px-6 py-4 text-left">
+                            <th wire:click="sortBy('name')" class="cursor-pointer px-6 py-4 text-left">
                                 Nombre
                                 @if ($sortField === 'name')
                                     <span class="ml-1">{{ $sortDirection === 'asc' ? '↑' : '↓' }}</span>
                                 @endif
                             </th>
+                            <th class="px-6 py-4 text-left">Regional</th>
+                            <th wire:click="sortBy('lugar')" class="cursor-pointer px-6 py-4 text-left">
+                                Lugar
+                                @if ($sortField === 'lugar')
+                                    <span class="ml-1">{{ $sortDirection === 'asc' ? '↑' : '↓' }}</span>
+                                @endif
+                            </th>
+                            <th class="px-6 py-4 text-left">Estapilla</th>
+                            <th class="px-6 py-4 text-right">Porcentaje</th>
+                            <th class="px-6 py-4 text-right">Base Mín. UVT</th>
                             <th class="px-6 py-4 text-center">Acciones</th>
                         </tr>
                     </thead>
@@ -202,7 +247,21 @@ new class extends Component
                                 <td class="px-6 py-4 whitespace-nowrap font-medium text-gray-900 dark:text-gray-100">
                                     {{ $dependencia->name }}
                                 </td>
-                                
+                                <td class="px-6 py-4 whitespace-nowrap text-gray-600 dark:text-gray-300">
+                                    {{ $dependencia->regional->name ?? '-' }}
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap text-gray-600 dark:text-gray-300">
+                                    {{ $dependencia->lugar ?? '-' }}
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap text-gray-600 dark:text-gray-300">
+                                    {{ $dependencia->estapilla ?? '-' }}
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap text-right">
+                                    {{ $dependencia->porcentaje ? $dependencia->porcentaje.'%' : '-' }}
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap text-right">
+                                    {{ $dependencia->base_minima_uvt ? number_format($dependencia->base_minima_uvt, 2, ',', '.') : '-' }}
+                                </td>
                                 <td class="px-6 py-4 whitespace-nowrap text-center">
                                     <div class="flex items-center justify-center gap-2">
                                         <button wire:click="edit({{ $dependencia->id }})" class="text-indigo-500 hover:text-indigo-700 dark:hover:text-indigo-400">
@@ -220,7 +279,7 @@ new class extends Component
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="7" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                                <td colspan="8" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                                     No se encontraron Dependencias.
                                 </td>
                             </tr>
@@ -258,12 +317,41 @@ new class extends Component
                     </div>
                     <div class="mt-4">
                         <div class="grid grid-cols-2 gap-4">
-                            <div>
+                            <div class="col-span-2">
                                 <x-label for="name" value="Nombre" />
                                 <x-input id="name" type="text" wire:model="name" class="w-full" />
                                 <x-input-error for="name" />
                             </div>
-                            
+                            <div>
+                                <x-label for="regional_id" value="Regional" />
+                                <select id="regional_id" wire:model="regional_id" class="w-full border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 rounded-md shadow-sm focus:border-violet-500 focus:ring-violet-500 text-sm">
+                                    <option value="">Seleccione...</option>
+                                    @foreach ($this->regionals as $regional)
+                                        <option value="{{ $regional->id }}">{{ $regional->name }}</option>
+                                    @endforeach
+                                </select>
+                                <x-input-error for="regional_id" />
+                            </div>
+                            <div>
+                                <x-label for="lugar" value="Lugar" />
+                                <x-input id="lugar" type="text" wire:model="lugar" class="w-full" />
+                                <x-input-error for="lugar" />
+                            </div>
+                            <div>
+                                <x-label for="estapilla" value="Estapilla" />
+                                <x-input id="estapilla" type="text" wire:model="estapilla" class="w-full" />
+                                <x-input-error for="estapilla" />
+                            </div>
+                            <div>
+                                <x-label for="porcentaje" value="Porcentaje (%)" />
+                                <x-input id="porcentaje" type="number" step="0.01" wire:model="porcentaje" class="w-full" />
+                                <x-input-error for="porcentaje" />
+                            </div>
+                            <div>
+                                <x-label for="base_minima_uvt" value="Base Mínima UVT" />
+                                <x-input id="base_minima_uvt" type="number" step="0.01" wire:model="base_minima_uvt" class="w-full" />
+                                <x-input-error for="base_minima_uvt" />
+                            </div>
                         </div>
                     </div>
                 </div>

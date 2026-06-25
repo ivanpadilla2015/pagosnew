@@ -33,7 +33,7 @@ return new class extends Migration
 
             $table->string('cuenta_bancaria')->nullable();
             $table->string('numero_cuenta')->nullable();
-
+            $table->tinyInteger('tipocuenta')->default(1)->comment('1 = Ahorros, 2 = Corriente');
             $table->timestamps();
         });
     }

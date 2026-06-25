@@ -5,6 +5,7 @@ use Livewire\Component;
 use Livewire\WithPagination;
 use App\Enums\RegimenSimplificadoEnum;
 use App\Enums\TipoPersonaEnum;
+use App\Enums\TipoCuentaEnum;
 use App\Models\Proveedor;
 
 
@@ -28,6 +29,7 @@ new class extends Component
     public $regimensimpli = '';
     public $cuenta_bancaria;
     public $numero_cuenta;
+    public $tipocuenta = '';
 
     public $confirmDeleteId = null;
     public $editing = false;
@@ -54,6 +56,12 @@ new class extends Component
     public function regimenSimplificados()
     {
         return RegimenSimplificadoEnum::cases();
+    }
+
+    #[Computed]
+    public function tipoCuentas()
+    {
+        return TipoCuentaEnum::cases();
     }
 
     public function sortBy($field)
@@ -85,13 +93,14 @@ new class extends Component
             'nit' => 'required|string|max:255|unique:proveedors,nit',
             'digver' => 'nullable|string|max:10',
             'email' => 'required|email|max:255|unique:proveedors,email',
-            'telefono' => 'nullable|string|max:20',
+            'telefono' => 'nullable|string|max:30',
             'direccion' => 'nullable|string|max:255',
             'representante_legal' => 'nullable|string|max:255',
             'tipoper' => 'required|integer|in:1,2',
             'regimensimpli' => 'required|boolean',
             'cuenta_bancaria' => 'nullable|string|max:255',
             'numero_cuenta' => 'nullable|string|max:255',
+            'tipocuenta' => 'required|integer|in:1,2',
         ]);
 
         Proveedor::create($this->getFormData());
@@ -117,7 +126,7 @@ new class extends Component
         $this->regimensimpli = $proveedor->regimensimpli->value;
         $this->cuenta_bancaria = $proveedor->cuenta_bancaria;
         $this->numero_cuenta = $proveedor->numero_cuenta;
-
+        $this->tipocuenta = $proveedor->tipocuenta->value;
         $this->editing = true;
         $this->showFormModal = true;
     }
@@ -129,13 +138,14 @@ new class extends Component
             'nit' => 'required|string|max:255|unique:proveedors,nit,' . $this->proveedor_id,
             'digver' => 'nullable|string|max:10',
             'email' => 'required|email|max:255|unique:proveedors,email,' . $this->proveedor_id,
-            'telefono' => 'nullable|string|max:20',
+            'telefono' => 'nullable|string|max:30',
             'direccion' => 'nullable|string|max:255',
             'representante_legal' => 'nullable|string|max:255',
             'tipoper' => 'required|integer|in:1,2',
             'regimensimpli' => 'required|boolean',
             'cuenta_bancaria' => 'nullable|string|max:255',
             'numero_cuenta' => 'nullable|string|max:255',
+            'tipocuenta' => 'required|integer|in:1,2',
         ]);
 
         $proveedor = Proveedor::findOrFail($this->proveedor_id);
@@ -197,6 +207,7 @@ new class extends Component
             'regimensimpli' => $this->regimensimpli,
             'cuenta_bancaria' => $this->cuenta_bancaria,
             'numero_cuenta' => $this->numero_cuenta,
+            'tipocuenta' => $this->tipocuenta,
         ];
     }
 
@@ -214,6 +225,7 @@ new class extends Component
         $this->regimensimpli = '';
         $this->cuenta_bancaria = '';
         $this->numero_cuenta = '';
+        $this->tipocuenta = '';
     }
 
 };
@@ -413,6 +425,17 @@ new class extends Component
                                 <x-input id="numero_cuenta" type="text" wire:model="numero_cuenta" class="w-full" />
                                 <x-input-error for="numero_cuenta" />
                             </div>
+                            <div>
+                                <x-label for="tipocuenta" value="Tipo de Cuenta" />
+                                <select id="tipocuenta" wire:model="tipocuenta" class="form-input w-full">
+                                    <option value="">Seleccione...</option>
+                                    @foreach ($this->tipoCuentas as $tipoCuenta)
+                                        <option value="{{ $tipoCuenta->value }}">{{ $tipoCuenta->label() }}</option>
+                                    @endforeach
+                                </select>
+                                <x-input-error for="tipocuenta" />
+                            </div>
+
                         </div>
                     </div>
                 </div>

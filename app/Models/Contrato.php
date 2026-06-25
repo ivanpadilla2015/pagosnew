@@ -29,6 +29,7 @@ class Contrato extends Model
         'tipocontrato_id',
         'contrainter_id',
         'user_id',
+        'tipootro',
     ];
 
     protected function casts(): array
@@ -75,5 +76,10 @@ class Contrato extends Model
     public function registros(): HasMany
     {
         return $this->hasMany(Registro::class);
+    }
+
+    public function pagos(): HasMany
+    {
+        return $this->hasMany(Pago::class);
     }
 }

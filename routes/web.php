@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\ImportrubroController;
+use App\Http\Controllers\PdfPagosController;
 use App\Models\TramitePago;
 use App\Services\PlantillaWordService;
 use App\Support\DataFeed;
@@ -41,6 +42,15 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     // Pagos
     Route::livewire('pagos/facturas', 'pagos.pago-factura')->name('pagos.facturas');
+    Route::livewire('pagos/imprimir', 'pagos.imprimir-pago')->name('pagos.imprimir');
+
+    Route::get('pagos/{pago}/imprimir-pdf', [PdfPagosController::class, 'imprimirPdf'])->name('pagos.imprimir-pdf');
+
+    // Deducciones
+    Route::livewire('deducciones/tipodeducciones', 'deducciones.⚡tipodeduccion')->name('deducciones.tipodeducciones');
+    Route::livewire('deducciones/deducciones', 'deducciones.⚡deduccion')->name('deducciones.deducciones');
+    Route::livewire('deducciones/deducciones-fiscales', 'deducciones.⚡deduccion-fiscal')->name('deducciones.fiscales');
+    Route::livewire('deducciones/deducciones-proveedores', 'deducciones.⚡deduccion-proveedor')->name('deducciones.proveedores');
 
     // Trámites de pago
     Route::livewire('tramites/pagos', 'tramite-pagos.tramite-pago')->name('tramite-pagos');

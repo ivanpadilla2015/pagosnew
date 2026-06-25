@@ -11,6 +11,8 @@ class Pagodeta extends Model
         'numfac',
         'fechafac',
         'valorfac',
+        'basefac',
+        'ivafac',
         'informe_pert',
         'contrato_id',
         'dependencia_id',
@@ -24,6 +26,8 @@ class Pagodeta extends Model
         return [
             'fechafac' => 'date',
             'valorfac' => 'decimal:2',
+            'basefac' => 'decimal:2',
+            'ivafac' => 'decimal:2',
         ];
     }
 

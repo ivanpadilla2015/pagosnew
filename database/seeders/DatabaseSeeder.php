@@ -26,6 +26,10 @@ class DatabaseSeeder extends Seeder
             TripleTableSeeder::class,
             PlantillaDocumentoSeeder::class,
             TiporegistroSeeder::class,
+            TipocontratoSeeder::class,
+            ContrainterSeeder::class,
+            DependenciaSeeder::class,
+            ProveedorSeeder::class,
         ]);
     }
 }

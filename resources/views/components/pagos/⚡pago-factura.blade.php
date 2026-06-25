@@ -1,10 +1,72 @@
 <?php
 
+/**
+ * ========================================================================
+ * COMPONENTE LIVEWIRE: pago-factura
+ * ========================================================================
+ *
+ * Propósito: Gestión completa de pagos de facturas asociados a contratos.
+ *
+ * Flujo principal:
+ *   1. El usuario busca y selecciona un contrato por número.
+ *   2. El sistema muestra los datos del contrato (proveedor, registros, rubros, saldo).
+ *   3. El usuario llena los datos del pago (fecha, informe).
+ *   4. El usuario agrega detalles de facturas (una o más) desde un modal secundario.
+ *   5. Al guardar, se crea el pago como "borrador" y se incrementa el consecutivo del contrato.
+ *   6. El pago puede confirmarse (bloquea edición) o eliminarse.
+ *
+ * Modelos involucrados:
+ *   - Pago              → Registro principal del pago.
+ *   - Contrato          → Contrato al que pertenece el pago.
+ *   - Pagodeta          → Detalle de cada factura dentro del pago.
+ *   - Pagodetarubro     → Snapshot del saldo de un rubro al momento del pago.
+ *   - Pagodetaregistro  → Snapshot de los datos de un registro al momento del pago.
+ *   - Factura           → Factura asociada al contrato (se crea o se reutiliza).
+ *   - Dependencia       → Dependencia que genera la factura.
+ *   - uso               → Uso/actividad a la que se imputa la factura.
+ *   - Movirubro         → Movimiento de rubro del registro del contrato.
+ *   - Registro          → Registro del contrato (primer registro, adición, reducción).
+ *
+ * Estados del pago:
+ *   - "borrador"    → editable, puede agregar más facturas o confirmar.
+ *   - "confirmado"  → bloqueado, solo lectura.
+ *
+ * Restricción de edición:
+ *   - Solo se puede editar, confirmar o eliminar el ÚLTIMO pago del contrato.
+ *   - Esto evita inconsistencias en los saldos de movirubros, ya que se
+ *     trabajan con saldos acumulativos y editar un pago anterior rompería
+ *     la secuencia de deducciones.
+ *
+ * Afectación de saldos (movirubros):
+ *   - Al guardar un pago, cada detalle (factura por rubro) descuenta su valor
+ *     del campo saldo_rubro en la tabla movirubros.
+ *   - Antes de descontar, se guarda un snapshot en pagodetarubros con:
+ *       * saldo_anterior → saldo del rubro antes de la deducción.
+ *       * saldo_rubro    → saldo del rubro después de la deducción.
+ *   - Esto permite consultar el pago con la información real al momento de
+ *     su creación, sin depender de saldos actuales.
+ *
+ * Snapshot de registros (pagodetaregistros):
+ *   - Al guardar un pago, se guarda un snapshot de cada registro asociado
+ *     a los movirubros usados en los detalles.
+ *   - Contiene: número, valor, fecha, estado, plazo, tipo, dependencia.
+ *   - Esto permite consultar el pago con los datos del registro al momento
+ *     de su creación.
+ *
+ * Validación de saldo al agregar detalle:
+ *   - Al agregar un detalle de factura, se valida que el valor no exceda
+ *     el saldo disponible del rubro seleccionado.
+ *   - Saldo disponible = saldo_DB + detalles_viejos - detalles_actuales.
+ *   - Esto aplica tanto para pagos nuevos como para edición de pagos.
+ */
+
 use Livewire\Component;
 use App\Models\Pago;
 use App\Models\Contrato;
 use App\Models\Registro;
 use App\Models\Pagodeta;
+use App\Models\Pagodetarubro;
+use App\Models\Pagodetaregistro;
 use App\Models\Factura;
 use App\Models\Dependencia;
 use App\Models\uso;
@@ -15,176 +77,192 @@ new class extends Component
 {
     use WithPagination;
 
+    // =====================================================================
+    // PROPIEDADES DE ESTADO - BÚSQUEDA Y ORDENAMIENTO
+    // =====================================================================
+
+    /** @var string Texto de búsqueda para filtrar pagos por contrato o número de pago */
     public $search = '';
+
+    /** @var string Campo por el cual se ordena la tabla de pagos */
     public $sortField = 'id';
+
+    /** @var string Dirección del ordenamiento: 'asc' o 'desc' */
     public $sortDirection = 'desc';
 
-    // Modal states
+    // =====================================================================
+    // PROPIEDADES DE ESTADO - MODALES
+    // =====================================================================
+
+    /** @var int|null ID del pago que se está editando o creando */
     public $pago_id;
+
+    /** @var bool Controla la visibilidad del modal de formulario (crear/editar pago) */
     public $showFormModal = false;
+
+    /** @var bool Controla la visibilidad del modal de confirmación de eliminación */
     public $showDeleteModal = false;
+
+    /** @var int|null ID del pago a eliminar (para confirmación) */
     public $confirmDeleteId = null;
+
+    /** @var bool Indica si el formulario está en modo edición (true) o creación (false) */
     public $editing = false;
 
-    // Form fields
+    // =====================================================================
+    // PROPIEDADES DE ESTADO - CAMPOS DEL FORMULARIO DE PAGO
+    // =====================================================================
+
+    /** @var string Número consecutivo automático del pago (se genera al seleccionar contrato) */
     public $num_pago;
+
+    /** @var string Fecha del pago en formato Y-m-d (se prellena con la fecha actual) */
     public $fecha_pago;
+
+    /** @var float Total del pago (se calcula automáticamente sumando los valores de los detalles) */
     public $total_pago = 0;
+
+    /** @var int Número de informe al que pertenece el pago (se toma del contrato) */
     public $informe_pert;
+
+    /** @var int|null ID del contrato seleccionado */
     public $contrato_id;
 
-    // Búsqueda de contrato
+    // =====================================================================
+    // PROPIEDADES DE ESTADO - BÚSQUEDA DE CONTRATO
+    // =====================================================================
+
+    /** @var string Texto ingresado por el usuario para buscar el contrato */
     public $numcontrato = '';
+
+    /** @var bool Indica si se encontró y seleccionó un contrato */
     public $contrato_encontrado = false;
+
+    /** @var array Resultados de la búsqueda de contrato (hasta 10 coincidencias) */
     public $resultados_busqueda = [];
 
-    // Datos del contrato seleccionado
+    // =====================================================================
+    // PROPIEDADES DE ESTADO - DATOS DEL CONTRATO SELECCIONADO
+    // =====================================================================
+
+    /** @var array|null Datos completos del contrato seleccionado (proveedor, registros, etc.) */
     public $contrato_data = null;
+
+    /** @var array Lista de registros del contrato con sus movimientos de rubro */
     public $registros = [];
+
+    /** @var float Valor total del contrato (primer registro + adiciones) */
     public $valor_total_contrato = 0;
+
+    /** @var float Saldo disponible del contrato (valor total - reducciones) */
     public $saldo_contrato = 0;
+
+    /** @var bool Indica si el campo "informe_pert" está en modo edición */
     public $editando_informe = false;
 
-    // ========================================
-    // DETALLE DE PAGO DE FACTURAS (pagodeta)
-    // ========================================
+    // =====================================================================
+    // PROPIEDADES DE ESTADO - DETALLE DE FACTURAS (pagodeta)
+    // =====================================================================
+
+    /**
+     * @var array Lista de detalles de facturas agregados al pago.
+     * Cada elemento contiene:
+     *   - numfac            => Número de factura
+     *   - fechafac          => Fecha de la factura (Y-m-d)
+     *   - valorfac          => Valor de la factura
+     *   - dependencia_id    => ID de la dependencia
+     *   - dependencia_nombre=> Nombre de la dependencia (para mostrar)
+     *   - uso_id            => ID del uso
+     *   - uso_nombre        => Nombre del uso (para mostrar)
+     *   - movirubro_id      => ID del movimiento de rubro
+     *   - movirubro_info    => Nombre del rubro (para mostrar)
+     *   - saldo_rubro       => Saldo del rubro al momento de agregar
+     */
     public $detalles = [];
+
+    /** @var string N° de factura (campo del modal de detalle) */
     public $new_numfac = '';
+
+    /** @var string Fecha de la factura (campo del modal de detalle) */
     public $new_fechafac = '';
+
+    /** @var float Valor de la factura (campo del modal de detalle) */
     public $new_valorfac = 0;
+
+    /** @var float Base gravable de la factura (campo del modal de detalle) */
+    public $new_basefac = 0;
+
+    /** @var float Valor del IVA de la factura (campo del modal de detalle) */
+    public $new_ivafac = 0;
+
+    /** @var string ID de la dependencia seleccionada (campo del modal de detalle) */
     public $new_dependencia_id = '';
+
+    /** @var string ID del uso seleccionado (campo del modal de detalle) */
     public $new_uso_id = '';
+
+    /** @var string ID del movimiento de rubro seleccionado (campo del modal de detalle) */
     public $new_movirubro_id = '';
+
+    /** @var bool Controla la visibilidad del modal para agregar factura */
     public $showDetalleModal = false;
+
+    /** @var array Lista de usos disponibles para el rubro seleccionado (se carga dinámicamente) */
     public $usos_select = [];
 
+    // =====================================================================
+    // PROPIEDADES DE ESTADO - VALIDACIÓN DE SALDO Y RESTRICCIÓN EDICIÓN
+    // =====================================================================
+
+    /**
+     * Suma de valores de detalles viejos (cargados del DB al editar) por cada movirubro.
+     * Se usa para calcular el saldo disponible al agregar un nuevo detalle.
+     *
+     * Ejemplo: [movirubro_id => 600000, ...]
+     *
+     * Al editar un pago:
+     *   - El DB saldo_rubro ya tiene los viejos deducidos.
+     *   - old_detalles_por_movirubro contiene lo que se restó.
+     *   - Fórmula: disponible = DB_saldo + old_detalles[mov] - committed
+     *
+     * Al crear un pago nuevo:
+     *   - old_detalles_por_movirubro está vacío (0).
+     *   - Fórmula: disponible = DB_saldo - committed
+     */
+    public $old_detalles_por_movirubro = [];
+
+    /** @var bool Indica si el pago seleccionado es el último del contrato (para habilitar edición) */
+    public $es_ultimo_pago = false;
+
+    // =====================================================================
+    // MÉTODOS COMPUTADOS (se recalculan automáticamente)
+    // =====================================================================
+
+    /**
+     * Obtiene todas las dependencias ordenadas por nombre.
+     * Se usa en el select del modal de agregar factura.
+     *
+     * @return \Illuminate\Database\Eloquent\Collection
+     */
     #[Computed]
     public function dependencias()
     {
-        return Dependencia::orderBy('name')->get();
+        $regionalId = auth()->user()->regional_id;
+
+        return Dependencia::where('regional_id', $regionalId)
+            ->orderBy('name')
+            ->get();
     }
 
-    public function updatedNewMovirubroId()
-    {
-        $this->new_uso_id = '';
-        $this->cargarUsos();
-    }
-
-    private function cargarUsos(): void
-    {
-        if (! $this->new_movirubro_id) {
-            $this->usos_select = [];
-            return;
-        }
-
-        $movirubro = \App\Models\Movirubro::with(['rubro.usos'])->find($this->new_movirubro_id);
-        if (! $movirubro || ! $movirubro->rubro) {
-            $this->usos_select = [];
-            return;
-        }
-
-        $this->usos_select = $movirubro->rubro->usos->toArray();
-    }
-
-    public function addDetalle()
-    {
-        $validator = \Validator::make([
-            'new_numfac' => $this->new_numfac,
-            'new_fechafac' => $this->new_fechafac,
-            'new_valorfac' => $this->new_valorfac,
-            'new_dependencia_id' => $this->new_dependencia_id,
-            'new_uso_id' => $this->new_uso_id,
-            'new_movirubro_id' => $this->new_movirubro_id,
-        ], [
-            'new_numfac' => 'required|string|max:255',
-            'new_fechafac' => 'required|date',
-            'new_valorfac' => 'required|numeric|min:0.01',
-            'new_dependencia_id' => 'required|exists:dependencias,id',
-            'new_uso_id' => 'required|exists:usos,id',
-            'new_movirubro_id' => 'required|exists:movirubros,id',
-        ]);
-
-        if ($validator->fails()) {
-            session()->flash('error', $validator->errors()->first());
-            return;
-        }
-
-        $movirubro = \App\Models\Movirubro::with(['rubro'])->find($this->new_movirubro_id);
-        $dependencia = Dependencia::find($this->new_dependencia_id);
-        $uso = uso::find($this->new_uso_id);
-
-        $this->detalles[] = [
-            'numfac' => $this->new_numfac,
-            'fechafac' => $this->new_fechafac,
-            'valorfac' => $this->new_valorfac,
-            'dependencia_id' => $this->new_dependencia_id,
-            'dependencia_nombre' => $dependencia->name ?? '',
-            'uso_id' => $this->new_uso_id,
-            'uso_nombre' => $uso->nombre_uso ?? '',
-            'movirubro_id' => $this->new_movirubro_id,
-            'movirubro_info' => $movirubro->rubro->nombre_rubro ?? '',
-            'saldo_rubro' => $movirubro->saldo_rubro ?? 0,
-        ];
-
-        $this->reset(['new_numfac', 'new_fechafac', 'new_valorfac', 'new_dependencia_id', 'new_uso_id', 'new_movirubro_id']);
-        $this->recalcularTotal();
-    }
-
-    public function removeDetalle($index)
-    {
-        unset($this->detalles[$index]);
-        $this->detalles = array_values($this->detalles);
-        $this->recalcularTotal();
-    }
-
-    private function recalcularTotal(): void
-    {
-        $this->total_pago = collect($this->detalles)->sum('valorfac');
-    }
-
-    private function guardarDetalleFacturas(Pago $pago): void
-    {
-        foreach ($this->detalles as $detalle) {
-            // Generar código de factura única
-            $codigoFactura = $detalle['numfac'] . '_' . $this->contrato_data['proveedor_id'] . '_' . date('Y');
-
-            // Buscar o crear factura
-            $factura = Factura::firstOrCreate(
-                ['numfac' => $codigoFactura],
-                [
-                    'fechafac' => $detalle['fechafac'],
-                    'status' => true,
-                    'contrato_id' => $this->contrato_id,
-                    'pago_id' => $pago->id,
-                ]
-            );
-
-            // Crear detalle
-            Pagodeta::create([
-                'numfac' => $detalle['numfac'],
-                'fechafac' => $detalle['fechafac'],
-                'valorfac' => $detalle['valorfac'],
-                'informe_pert' => $this->informe_pert,
-                'contrato_id' => $this->contrato_id,
-                'dependencia_id' => $detalle['dependencia_id'],
-                'uso_id' => $detalle['uso_id'],
-                'movirubro_id' => $detalle['movirubro_id'],
-                'pago_id' => $pago->id,
-            ]);
-        }
-    }
-
-    public function abrirDetalleModal()
-    {
-        $this->reset(['new_numfac', 'new_fechafac', 'new_valorfac', 'new_dependencia_id', 'new_uso_id', 'new_movirubro_id']);
-        $this->showDetalleModal = true;
-    }
-
-    public function cerrarDetalleModal()
-    {
-        $this->showDetalleModal = false;
-    }
-
+    /**
+     * Calcula la clase CSS para el color del saldo del contrato.
+     *
+     * - "gray"  → Si el valor total es 0 o menor (sin contrato).
+     * - "green" → Si el saldo es mayor al 50% del total (suficiente).
+     * - "red"   → Si el saldo es 50% o menos del total (poco saldo).
+     *
+     * @return string Nombre de la clase de color
+     */
     #[Computed]
     public function saldoColorClass(): string
     {
@@ -197,6 +275,11 @@ new class extends Component
         return $porcentaje > 50 ? 'green' : 'red';
     }
 
+    /**
+     * Calcula el porcentaje de saldo disponible respecto al valor total del contrato.
+     *
+     * @return float Porcentaje (0 - 100+)
+     */
     #[Computed]
     public function saldoPorcentaje(): float
     {
@@ -207,6 +290,12 @@ new class extends Component
         return round(($this->saldo_contrato / $this->valor_total_contrato) * 100, 1);
     }
 
+    /**
+     * Obtiene la lista paginada de pagos con búsqueda y ordenamiento.
+     * Busca por número de contrato o número de pago.
+     *
+     * @return \Illuminate\Contracts\Pagination\LengthAwarePaginator
+     */
     #[Computed]
     public function pagos()
     {
@@ -217,6 +306,46 @@ new class extends Component
             ->paginate(10);
     }
 
+    // =====================================================================
+    // MÉTODOS DE VERIFICACIÓN DE ÚLTIMO PAGO
+    // =====================================================================
+
+    /**
+     * Verifica si un pago es el último pago del contrato al que pertenece.
+     *
+     * Restricción de edición: Solo se puede editar, confirmar o eliminar
+     * el último pago de un contrato. Esto evita inconsistencias en los
+     * saldos de movirubros, ya que se trabajan con saldos acumulativos
+     * y editar un pago anterior rompería la secuencia de deducciones.
+     *
+     * @param int $pagoId ID del pago a verificar
+     * @return bool true si es el último pago del contrato
+     */
+    private function esUltimoPagoDelContrato(int $pagoId): bool
+    {
+        $pago = Pago::find($pagoId);
+        if (! $pago) {
+            return false;
+        }
+
+        $ultimoPago = Pago::where('contrato_id', $pago->contrato_id)
+            ->orderByDesc('id')
+            ->first();
+
+        return $ultimoPago && $ultimoPago->id === $pagoId;
+    }
+
+    // =====================================================================
+    // MÉTODOS DE ORDENAMIENTO Y BÚSQUEDA DE LA TABLA PRINCIPAL
+    // =====================================================================
+
+    /**
+     * Alterna el ordenamiento de la tabla por el campo indicado.
+     * Si ya está ordenado por ese campo, cambia la dirección (asc/desc).
+     * Si es un campo nuevo, ordena ascendente por defecto.
+     *
+     * @param string $field Nombre del campo por el cual ordenar
+     */
     public function sortBy($field)
     {
         if ($this->sortField === $field) {
@@ -227,18 +356,40 @@ new class extends Component
         }
     }
 
+    /**
+     * Resetea la paginación cuando el usuario cambia el texto de búsqueda.
+     * Se ejecuta automáticamente al modificar $search.
+     */
     public function updatingSearch()
     {
         $this->resetPage();
     }
 
+    // =====================================================================
+    // MÉTODOS DEL MODAL DE FORMULARIO (CREAR / EDITAR PAGO)
+    // =====================================================================
+
+    /**
+     * Abre el modal para crear un nuevo pago.
+     * Resetea todos los campos del formulario y establece la fecha actual.
+     */
     public function create()
     {
         $this->resetInputFields();
+        $this->fecha_pago = now()->format('Y-m-d');
         $this->editing = false;
         $this->showFormModal = true;
     }
 
+    // =====================================================================
+    // MÉTODOS DE BÚSQUEDA Y SELECCIÓN DE CONTRATO
+    // =====================================================================
+
+    /**
+     * Busca contratos por número (parcial, mínimo 2 caracteres).
+     * Muestra hasta 10 resultados en un dropdown.
+     * Si el texto tiene menos de 2 caracteres, limpia los resultados.
+     */
     public function buscarContrato()
     {
         if (strlen($this->numcontrato) < 2) {
@@ -256,6 +407,19 @@ new class extends Component
             ->toArray();
     }
 
+    /**
+     * Selecciona un contrato de los resultados de búsqueda.
+     *
+     * Realiza las siguientes acciones:
+     *   1. Carga el contrato con todas sus relaciones (proveedor, registros, rubros).
+     *   2. Genera el número de pago consecutivo (cansecu_pagos + 1).
+     *   3. Establece el número de informe (cansecu_infor o 1 por defecto).
+     *   4. Transforma los registros a un formato simplificado para la vista.
+     *   5. Calcula el valor total y saldo del contrato.
+     *   6. Limpia los errores de validación del contrato.
+     *
+     * @param int $contratoId ID del contrato seleccionado
+     */
     public function seleccionarContrato($contratoId)
     {
         $contrato = Contrato::with(['proveedor', 'registros.tiporegistro', 'registros.movirubros.rubro'])->find($contratoId);
@@ -267,13 +431,17 @@ new class extends Component
             $this->resultados_busqueda = [];
             $this->contrato_data = $contrato->toArray();
 
-            // Incrementar cansecu_pagos y usar como número de pago
+            // Limpiar errores de validación al seleccionar contrato
+            $this->resetErrorBag(['contrato_id', 'numcontrato']);
+
+            // Generar número de pago consecutivo
             $nuevoConsecutivo = ($contrato->cansecu_pagos ?? 0) + 1;
             $this->num_pago = (string) $nuevoConsecutivo;
 
             // Establecer informe_pert desde cansecu_infor (o 1 si es 0)
             $this->informe_pert = ($contrato->cansecu_infor ?? 0) > 0 ? $contrato->cansecu_infor : 1;
 
+            // Transformar registros a formato simplificado para la vista
             $this->registros = $contrato->registros->map(function ($registro) {
                 return [
                     'id' => $registro->id,
@@ -299,26 +467,67 @@ new class extends Component
         }
     }
 
+    /**
+     * Calcula el valor total y saldo disponible de un contrato.
+     *
+     * Fórmula:
+     *   - Valor Total  = Primer Registro + Suma de Adiciones (desde registros)
+     *   - Saldo        = Suma de todos los saldo_rubro de movirubros del contrato
+     *
+     * El saldo se calcula desde movirubros porque es ahí donde se descuentan
+     * los pagos realizados. Si se calculara desde registros, no se reflejarían
+     * las deducciones de pagos anteriores.
+     *
+     * Tipos de registro (para valor_total):
+     *   - tiporegistro_id = 1 → Primer Registro (valor base)
+     *   - tiporegistro_id = 2 → Adición (sumar)
+     *   - tiporegistro_id = 3 → Reducción (restar)
+     *
+     * @param Contrato $contrato Instancia del contrato con registros y movirubros cargados
+     */
     private function calcularValoresContrato(Contrato $contrato): void
     {
         $valorInicial = 0;
         $adiciones = 0;
-        $reducciones = 0;
 
         foreach ($contrato->registros as $registro) {
             if ($registro->tiporegistro_id == 1) { // Primer Registro
                 $valorInicial = $registro->valor_reg;
             } elseif ($registro->tiporegistro_id == 2) { // Adición
                 $adiciones += $registro->valor_reg;
-            } elseif ($registro->tiporegistro_id == 3) { // Reducción
-                $reducciones += $registro->valor_reg;
             }
         }
 
         $this->valor_total_contrato = $valorInicial + $adiciones;
-        $this->saldo_contrato = $valorInicial + $adiciones - $reducciones;
+
+        // =================================================================
+        // SALDO REAL: Suma de saldo_rubro de todos los movirubros del contrato.
+        // Este saldo se actualiza al hacer pagos (guardarDetalleFacturas),
+        // por lo que refleja el saldo real disponible.
+        // =================================================================
+        $this->saldo_contrato = 0;
+        foreach ($contrato->registros as $registro) {
+            foreach ($registro->movirubros as $movirubro) {
+                $this->saldo_contrato += $movirubro->saldo_rubro;
+            }
+        }
     }
 
+    // =====================================================================
+    // MÉTODOS DE GUARDADO (STORE / UPDATE)
+    // =====================================================================
+
+    /**
+     * Guarda un nuevo pago en la base de datos.
+     *
+     * Flujo:
+     *   1. Valida que contrato_id, num_pago y fecha_pago sean válidos.
+     *   2. Verifica que haya al menos un detalle de factura.
+     *   3. Crea el registro Pago con status "borrador".
+     *   4. Guarda los detalles de facturas (Pagodeta) y crea/reutiliza Factura.
+     *   5. Incrementa el consecutivo de pagos (cansecu_pagos) en el contrato.
+     *   6. Cierra el modal y muestra mensaje de éxito.
+     */
     public function store()
     {
         $validator = \Validator::make([
@@ -332,18 +541,20 @@ new class extends Component
         ]);
 
         if ($validator->fails()) {
-            session()->flash('error', $validator->errors()->first());
+            foreach ($validator->errors()->getMessages() as $field => $messages) {
+                $this->addError($field, $messages[0]);
+            }
             return;
         }
 
-        // Calcular total desde los detalles
+        // Verificar que haya al menos un detalle de factura
         $totalDetalles = collect($this->detalles)->sum('valorfac');
         if ($totalDetalles <= 0) {
-            session()->flash('error', 'Debe agregar al menos un detalle de factura.');
+            $this->addError('detalles', 'Debe agregar al menos un detalle de factura.');
             return;
         }
 
-        // Guardar el pago como borrador
+        // Crear el pago como borrador
         $pago = Pago::create([
             'num_pago' => $this->num_pago,
             'fecha_pago' => $this->fecha_pago,
@@ -354,10 +565,10 @@ new class extends Component
             'status' => 'borrador',
         ]);
 
-        // Guardar detalles de facturas
+        // Guardar detalles de facturas (crea Factura + Pagodeta por cada detalle)
         $this->guardarDetalleFacturas($pago);
 
-        // Incrementar cansecu_pagos en el contrato
+        // Incrementar consecutivo de pagos en el contrato
         $contrato = Contrato::findOrFail($this->contrato_id);
         $contrato->update([
             'cansecu_pagos' => $this->num_pago,
@@ -369,16 +580,39 @@ new class extends Component
         $this->resetInputFields();
     }
 
+    /**
+     * Abre el modal de edición con los datos de un pago existente.
+     *
+     * Restricción: Solo permite editar si es el último pago del contrato.
+     *
+     * Carga:
+     *   - Datos del pago (número, fecha, total, informe).
+     *   - Datos del contrato (número, proveedor, registros, rubros).
+     *   - Detalles de facturas existentes (pagodetas).
+     *   - Valores del contrato (total y saldo).
+     *   - Valores viejos de detalles por movirubro (para validación de saldo).
+     *
+     * No permite editar pagos confirmados ni pagos que no sean el último del contrato.
+     *
+     * @param int $id ID del pago a editar
+     */
     public function edit($id)
     {
-        $pago = Pago::with(['contrato.proveedor', 'contrato.registros.tiporegistro', 'pagodetas'])->findOrFail($id);
+        // Verificar que sea el último pago del contrato
+        if (! $this->esUltimoPagoDelContrato($id)) {
+            session()->flash('error', 'Solo puede editar el último pago del contrato. Existe un pago posterior.');
+            return;
+        }
 
-        // No permitir editar pagos confirmados
+        $pago = Pago::with(['contrato.proveedor', 'contrato.registros.tiporegistro', 'contrato.registros.movirubros.rubro', 'pagodetas'])->findOrFail($id);
+
+        // Bloquear edición de pagos confirmados
         if ($pago->isConfirmado()) {
             session()->flash('error', 'No se puede editar un pago confirmado.');
             return;
         }
 
+        // Cargar datos del pago
         $this->pago_id = $pago->id;
         $this->contrato_id = $pago->contrato_id;
         $this->num_pago = $pago->num_pago;
@@ -391,12 +625,38 @@ new class extends Component
         $this->contrato_encontrado = true;
         $this->contrato_data = $pago->contrato->toArray();
 
-        // Cargar detalles existentes
-        $this->detalles = $pago->pagodetas->map(fn($d) => [
+        // =================================================================
+        // Transformar registros a formato simplificado para la vista
+        // (incluye movirubros con rubros para los selects)
+        // =================================================================
+        $this->registros = $pago->contrato->registros->map(function ($registro) {
+            return [
+                'id' => $registro->id,
+                'numero_reg' => $registro->numero_reg,
+                'fecha_reg' => $registro->fecha_reg?->format('d/m/Y'),
+                'valor_reg' => $registro->valor_reg,
+                'tiporegistro' => $registro->tiporegistro->name ?? '-',
+                'tiporegistro_id' => $registro->tiporegistro_id,
+                'movirubros' => $registro->movirubros->map(function ($m) {
+                    return [
+                        'id' => $m->id,
+                        'codigo_rubro' => $m->rubro->codigo_rubro ?? '-',
+                        'nombre_rubro' => $m->rubro->nombre_rubro ?? '-',
+                        'valor_rubro' => $m->valor_rubro,
+                        'saldo_rubro' => $m->saldo_rubro,
+                    ];
+                })->toArray(),
+            ];
+        })->toArray();
+
+        // Cargar detalles de facturas existentes
+        $this->detalles = $pago->pagodetas->map(fn ($d) => [
             'id' => $d->id,
             'numfac' => $d->numfac,
             'fechafac' => $d->fechafac?->format('Y-m-d'),
             'valorfac' => $d->valorfac,
+            'basefac' => $d->basefac,
+            'ivafac' => $d->ivafac,
             'dependencia_id' => $d->dependencia_id,
             'dependencia_nombre' => $d->dependencia->name ?? '',
             'uso_id' => $d->uso_id,
@@ -406,6 +666,23 @@ new class extends Component
             'saldo_rubro' => $d->movirubro->saldo_rubro ?? 0,
         ])->toArray();
 
+        // =================================================================
+        // Cargar valores viejos de detalles por movirubro
+        // Se usa para calcular el saldo disponible al agregar nuevos detalles.
+        //
+        // Ejemplo: si el pago tiene 2 detalles para movirubro 5
+        // con valores 300000 y 200000:
+        //   old_detalles_por_movirubro[5] = 500000
+        //
+        // Al agregar un nuevo detalle para movirubro 5:
+        //   disponible = DB_saldo + 500000 - committed_en_array
+        // =================================================================
+        $this->old_detalles_por_movirubro = [];
+        foreach ($this->detalles as $d) {
+            $mid = $d['movirubro_id'];
+            $this->old_detalles_por_movirubro[$mid] = ($this->old_detalles_por_movirubro[$mid] ?? 0) + $d['valorfac'];
+        }
+
         // Calcular valores del contrato
         $this->calcularValoresContrato($pago->contrato);
 
@@ -413,6 +690,21 @@ new class extends Component
         $this->showFormModal = true;
     }
 
+    /**
+     * Actualiza un pago existente en la base de datos.
+     *
+     * Restricción: Solo permite actualizar si es el último pago del contrato.
+     *
+     * Flujo:
+     *   1. Valida los campos del formulario.
+     *   2. Verifica que no esté confirmado y que sea el último pago del contrato.
+     *   3. Verifica que haya al menos un detalle de factura.
+     *   4. RESTAURA los saldos de movirubros de los detalles viejos.
+     *   5. Elimina los detalles viejos, pagodetarubros y pagodetaregistros.
+     *   6. Actualiza el registro Pago.
+     *   7. Guarda los nuevos detalles, snapshots y afecta saldos.
+     *   8. Cierra el modal y muestra mensaje de éxito.
+     */
     public function update()
     {
         $validator = \Validator::make([
@@ -426,25 +718,51 @@ new class extends Component
         ]);
 
         if ($validator->fails()) {
-            session()->flash('error', $validator->errors()->first());
+            foreach ($validator->errors()->getMessages() as $field => $messages) {
+                $this->addError($field, $messages[0]);
+            }
             return;
         }
 
         $pago = Pago::findOrFail($this->pago_id);
 
-        // No permitir actualizar pagos confirmados
+        // Bloquear actualización de pagos confirmados
         if ($pago->isConfirmado()) {
             session()->flash('error', 'No se puede actualizar un pago confirmado.');
             return;
         }
 
-        // Calcular total desde los detalles
-        $totalDetalles = collect($this->detalles)->sum('valorfac');
-        if ($totalDetalles <= 0) {
-            session()->flash('error', 'Debe agregar al menos un detalle de factura.');
+        // Verificar que sea el último pago del contrato
+        if (! $this->esUltimoPagoDelContrato($this->pago_id)) {
+            session()->flash('error', 'Solo puede editar el último pago del contrato. Existe un pago posterior.');
             return;
         }
 
+        // Verificar que haya al menos un detalle
+        $totalDetalles = collect($this->detalles)->sum('valorfac');
+        if ($totalDetalles <= 0) {
+            $this->addError('detalles', 'Debe agregar al menos un detalle de factura.');
+            return;
+        }
+
+        // =================================================================
+        // PASO 1: RESTAURAR saldos de movirubros de los detalles viejos
+        // =================================================================
+        foreach ($pago->pagodetas as $old) {
+            \App\Models\Movirubro::where('id', $old->movirubro_id)
+                ->increment('saldo_rubro', $old->valorfac);
+        }
+
+        // =================================================================
+        // PASO 2: ELIMINAR registros viejos (detalles, rubros, registros)
+        // =================================================================
+        $pago->pagodetas()->delete();
+        $pago->pagodetarubros()->delete();
+        $pago->pagodetaregistros()->delete();
+
+        // =================================================================
+        // PASO 3: ACTUALIZAR el pago
+        // =================================================================
         $pago->update([
             'num_pago' => $this->num_pago,
             'fecha_pago' => $this->fecha_pago,
@@ -453,8 +771,9 @@ new class extends Component
             'contrato_id' => $this->contrato_id,
         ]);
 
-        // Eliminar detalles anteriores y guardar los actuales
-        $pago->pagodetas()->delete();
+        // =================================================================
+        // PASO 4: GUARDAR nuevos detalles + snapshots + afectar saldos
+        // =================================================================
         $this->guardarDetalleFacturas($pago);
 
         session()->flash('message', 'Pago actualizado exitosamente.');
@@ -463,8 +782,26 @@ new class extends Component
         $this->resetInputFields();
     }
 
+    // =====================================================================
+    // MÉTODOS DE CONFIRMACIÓN Y ELIMINACIÓN
+    // =====================================================================
+
+    /**
+     * Confirma un pago, cambiando su estado de "borrador" a "confirmado".
+     * Un pago confirmado ya no se puede editar ni eliminar.
+     *
+     * Restricción: Solo se puede confirmar el último pago del contrato.
+     *
+     * @param int $id ID del pago a confirmar
+     */
     public function confirmarPago($id)
     {
+        // Verificar que sea el último pago del contrato
+        if (! $this->esUltimoPagoDelContrato($id)) {
+            session()->flash('error', 'Solo puede confirmar el último pago del contrato. Existe un pago posterior.');
+            return;
+        }
+
         $pago = Pago::findOrFail($id);
 
         if ($pago->isConfirmado()) {
@@ -480,15 +817,50 @@ new class extends Component
         $this->resetInputFields();
     }
 
+    /**
+     * Abre el modal de confirmación para eliminar un pago.
+     *
+     * @param int $id ID del pago a eliminar
+     */
     public function confirmDelete($id)
     {
         $this->confirmDeleteId = $id;
         $this->showDeleteModal = true;
     }
 
+    /**
+     * Elimina un pago y todos sus registros relacionados.
+     *
+     * Restricción: Solo se puede eliminar el último pago del contrato.
+     *
+     * Flujo:
+     *   1. Verifica que sea el último pago del contrato.
+     *   2. RESTAURA los saldos de movirubros de los detalles.
+     *   3. Elimina en orden:
+     *      a. Detalles de facturas (pagodetas)
+     *      b. Detalles de registros (pagodetaregistros)
+     *      c. Detalles de rubros (pagodetarubros)
+     *      d. El pago principal
+     */
     public function delete()
     {
         $pago = Pago::findOrFail($this->confirmDeleteId);
+
+        // Verificar que sea el último pago del contrato
+        if (! $this->esUltimoPagoDelContrato($this->confirmDeleteId)) {
+            session()->flash('error', 'Solo puede eliminar el último pago del contrato. Existe un pago posterior.');
+            return;
+        }
+
+        // =================================================================
+        // RESTAURAR saldos de movirubros antes de eliminar
+        // =================================================================
+        foreach ($pago->pagodetas as $pagodeta) {
+            \App\Models\Movirubro::where('id', $pagodeta->movirubro_id)
+                ->increment('saldo_rubro', $pagodeta->valorfac);
+        }
+
+        // Eliminar todos los registros relacionados
         $pago->pagodetas()->delete();
         $pago->pagodetaregistros()->delete();
         $pago->pagodetarubros()->delete();
@@ -499,11 +871,26 @@ new class extends Component
         $this->showDeleteModal = false;
     }
 
+    // =====================================================================
+    // MÉTODOS DE CAMPO INFORME
+    // =====================================================================
+
+    /**
+     * Alterna el modo edición del campo "informe_pert".
+     * Permite al usuario modificar el número de informe al que pertenece el pago.
+     */
     public function toggleEditarInforme()
     {
         $this->editando_informe = ! $this->editando_informe;
     }
 
+    // =====================================================================
+    // MÉTODOS DE MODALES
+    // =====================================================================
+
+    /**
+     * Cierra todos los modales abiertos y resetea el estado de edición.
+     */
     public function closeModal()
     {
         $this->showFormModal = false;
@@ -512,6 +899,12 @@ new class extends Component
         $this->resetInputFields();
     }
 
+    /**
+     * Hook que se ejecuta cuando cambia $showFormModal.
+     * Si se cierra el modal, resetea el estado de edición.
+     *
+     * @param bool $value Nuevo valor de showFormModal
+     */
     public function updatedShowFormModal($value)
     {
         if (! $value) {
@@ -519,6 +912,12 @@ new class extends Component
         }
     }
 
+    /**
+     * Hook que se ejecuta cuando cambia $showDeleteModal.
+     * Si se cierra el modal, limpia el ID de confirmación.
+     *
+     * @param bool $value Nuevo valor de showDeleteModal
+     */
     public function updatedShowDeleteModal($value)
     {
         if (! $value) {
@@ -526,6 +925,377 @@ new class extends Component
         }
     }
 
+    // =====================================================================
+    // HOOKS DE LIMPIEZA DE ERRORES DE VALIDACIÓN
+    // =====================================================================
+
+    /**
+     * Limpia el error de validación de "fecha_pago" cuando el usuario lo modifica.
+     */
+    public function updatedFechaPago()
+    {
+        $this->resetErrorBag('fecha_pago');
+    }
+
+    /**
+     * Limpia el error de validación de "new_numfac" cuando el usuario lo modifica.
+     */
+    public function updatedNewNumfac()
+    {
+        $this->resetErrorBag('new_numfac');
+    }
+
+    /**
+     * Limpia el error de validación de "new_fechafac" cuando el usuario lo modifica.
+     */
+    public function updatedNewFechafac()
+    {
+        $this->resetErrorBag('new_fechafac');
+    }
+
+    /**
+     * Limpia el error de validación de "new_valorfac" cuando el usuario lo modifica.
+     */
+    public function updatedNewValorfac()
+    {
+        $this->resetErrorBag('new_valorfac');
+    }
+
+    /**
+     * Limpia el error de validación de "new_basefac" cuando el usuario lo modifica.
+     */
+    public function updatedNewBasefac()
+    {
+        $this->resetErrorBag('new_basefac');
+    }
+
+    /**
+     * Limpia el error de validación de "new_ivafac" cuando el usuario lo modifica.
+     */
+    public function updatedNewIvafac()
+    {
+        $this->resetErrorBag('new_ivafac');
+    }
+
+    /**
+     * Limpia el error de validación de "new_dependencia_id" cuando el usuario lo modifica.
+     */
+    public function updatedNewDependenciaId()
+    {
+        $this->resetErrorBag('new_dependencia_id');
+    }
+
+    /**
+     * Limpia el error de validación de "new_uso_id" cuando el usuario lo modifica.
+     */
+    public function updatedNewUsoId()
+    {
+        $this->resetErrorBag('new_uso_id');
+    }
+
+    // =====================================================================
+    // MÉTODOS DE DETALLE DE FACTURAS
+    // =====================================================================
+
+    /**
+     * Hook que se ejecuta cuando cambia el rubro seleccionado (new_movirubro_id).
+     *
+     * Realiza:
+     *   1. Limpia el uso seleccionado (new_uso_id) porque cambió el rubro.
+     *   2. Recarga los usos disponibles para el nuevo rubro.
+     *   3. Limpia el error de validación del rubro.
+     */
+    public function updatedNewMovirubroId()
+    {
+        $this->new_uso_id = '';
+        $this->cargarUsos();
+        $this->resetErrorBag('new_movirubro_id');
+    }
+
+    /**
+     * Carga los usos disponibles según el rubro seleccionado.
+     *
+     * Relación: Movirubro → Rubro → Usos
+     * Si no hay rubro seleccionado o no existe, limpia la lista de usos.
+     */
+    private function cargarUsos(): void
+    {
+        if (! $this->new_movirubro_id) {
+            $this->usos_select = [];
+            return;
+        }
+
+        $movirubro = \App\Models\Movirubro::with(['rubro.usos'])->find($this->new_movirubro_id);
+        if (! $movirubro || ! $movirubro->rubro) {
+            $this->usos_select = [];
+            return;
+        }
+
+        $this->usos_select = $movirubro->rubro->usos->toArray();
+    }
+
+    /**
+     * Agrega un nuevo detalle de factura al pago.
+     *
+     * Flujo:
+     *   1. Valida todos los campos del modal (número, fecha, valor, dependencia, uso, rubro).
+     *   2. Si hay errores, los agrega al bag de errores de Livewire.
+     *   3. Valida que el valor de la factura no exceda el saldo disponible del rubro.
+     *      - Saldo disponible = saldo_DB + detalles_viejos - detalles_actuales_en_array.
+     *   4. Carga las relaciones (movirubro, dependencia, uso) para mostrar nombres.
+     *   5. Agrega el detalle al array $detalles con IDs y nombres para la vista.
+     *   6. Limpia los campos del modal.
+     *   7. Recalcula el total del pago.
+     */
+    public function addDetalle()
+    {
+        $validator = \Validator::make([
+            'new_numfac' => $this->new_numfac,
+            'new_fechafac' => $this->new_fechafac,
+            'new_valorfac' => $this->new_valorfac,
+            'new_basefac' => $this->new_basefac,
+            'new_ivafac' => $this->new_ivafac,
+            'new_dependencia_id' => $this->new_dependencia_id,
+            'new_uso_id' => $this->new_uso_id,
+            'new_movirubro_id' => $this->new_movirubro_id,
+        ], [
+            'new_numfac' => 'required|string|max:255',
+            'new_fechafac' => 'required|date',
+            'new_valorfac' => 'required|numeric|min:0.01',
+            'new_basefac' => 'required|numeric|min:0',
+            'new_ivafac' => 'required|numeric|min:0',
+            'new_dependencia_id' => 'required|exists:dependencias,id',
+            'new_uso_id' => 'required|exists:usos,id',
+            'new_movirubro_id' => 'required|exists:movirubros,id',
+        ]);
+
+        if ($validator->fails()) {
+            foreach ($validator->errors()->getMessages() as $field => $messages) {
+                $this->addError($field, $messages[0]);
+            }
+            return;
+        }
+
+        // Cargar relaciones para mostrar nombres en la tabla
+        $movirubro = \App\Models\Movirubro::with(['rubro'])->find($this->new_movirubro_id);
+        $dependencia = Dependencia::find($this->new_dependencia_id);
+        $uso = uso::find($this->new_uso_id);
+
+        // =================================================================
+        // VALIDACIÓN DE SALDO DISPONIBLE
+        // =================================================================
+        // Saldo disponible = saldo_DB + old_detalles - committed_en_array
+        //
+        // Para pago nuevo: old_detalles = 0, saldo_DB es el original
+        // Para edición:    old_detalles = suma de viejos, saldo_DB ya los tiene deducidos
+        // =================================================================
+        $saldoDb = $movirubro->saldo_rubro ?? 0;
+        $oldValue = $this->old_detalles_por_movirubro[$this->new_movirubro_id] ?? 0;
+        $committed = collect($this->detalles)
+            ->where('movirubro_id', $this->new_movirubro_id)
+            ->sum('valorfac');
+        $disponible = $saldoDb + $oldValue - $committed;
+
+        if ($this->new_valorfac > $disponible) {
+            $this->addError('new_valorfac', "El valor \${$this->new_valorfac} excede el saldo disponible del rubro (\${$disponible}).");
+            return;
+        }
+
+        // Agregar detalle al array
+        $this->detalles[] = [
+            'numfac' => $this->new_numfac,
+            'fechafac' => $this->new_fechafac,
+            'valorfac' => $this->new_valorfac,
+            'basefac' => $this->new_basefac,
+            'ivafac' => $this->new_ivafac,
+            'dependencia_id' => $this->new_dependencia_id,
+            'dependencia_nombre' => $dependencia->name ?? '',
+            'uso_id' => $this->new_uso_id,
+            'uso_nombre' => $uso->nombre_uso ?? '',
+            'movirubro_id' => $this->new_movirubro_id,
+            'movirubro_info' => $movirubro->rubro->nombre_rubro ?? '',
+            'saldo_rubro' => $movirubro->saldo_rubro ?? 0,
+        ];
+
+        // Limpiar campos del modal y recalcular total
+        $this->reset(['new_numfac', 'new_fechafac', 'new_valorfac', 'new_basefac', 'new_ivafac', 'new_dependencia_id', 'new_uso_id', 'new_movirubro_id']);
+        $this->recalcularTotal();
+    }
+
+    /**
+     * Elimina un detalle de factura del array por su índice.
+     * Recalcula el total después de eliminar.
+     *
+     * @param int $index Índice del detalle a eliminar en el array $detalles
+     */
+    public function removeDetalle($index)
+    {
+        unset($this->detalles[$index]);
+        $this->detalles = array_values($this->detalles);
+        $this->recalcularTotal();
+    }
+
+    /**
+     * Recalcula el total del pago sumando los valores de todos los detalles.
+     * Se ejecuta automáticamente al agregar o eliminar un detalle.
+     */
+    private function recalcularTotal(): void
+    {
+        $this->total_pago = collect($this->detalles)->sum('valorfac');
+    }
+
+    /**
+     * Guarda los detalles de facturas en la base de datos.
+     *
+     * Por cada detalle:
+     *   1. Genera un código de factura único: {numfac}_{proveedor_id}_{año}.
+     *   2. Busca o crea la Factura (firstOrCreate) para evitar duplicados.
+     *   3. Crea el registro Pagodeta con todos los datos del detalle.
+     *   4. CREA el snapshot Pagodetarubro con saldo_anterior y nuevo saldo.
+     *   5. DESCUENTA el valor de la factura del saldo_rubro en movirubros.
+     *
+     * Después de procesar todos los detalles:
+     *   6. Crea los snapshots Pagodetaregistro para cada registro referenciado.
+     *
+     * @param Pago $pago Instancia del pago al que pertenecen los detalles
+     */
+    private function guardarDetalleFacturas(Pago $pago): void
+    {
+        foreach ($this->detalles as $detalle) {
+            // Generar código de factura única
+            $codigoFactura = $detalle['numfac'] . '_' . $this->contrato_data['proveedor_id'] . '_' . date('Y');
+
+            // Buscar o crear factura (evita duplicados por numfac)
+            $factura = Factura::firstOrCreate(
+                ['numfac' => $codigoFactura],
+                [
+                    'fechafac' => $detalle['fechafac'],
+                    'status' => true,
+                    'contrato_id' => $this->contrato_id,
+                    'pago_id' => $pago->id,
+                ]
+            );
+
+            // Crear detalle del pago
+            Pagodeta::create([
+                'numfac' => $detalle['numfac'],
+                'fechafac' => $detalle['fechafac'],
+                'valorfac' => $detalle['valorfac'],
+                'basefac' => $detalle['basefac'],
+                'ivafac' => $detalle['ivafac'],
+                'informe_pert' => $this->informe_pert,
+                'contrato_id' => $this->contrato_id,
+                'dependencia_id' => $detalle['dependencia_id'],
+                'uso_id' => $detalle['uso_id'],
+                'movirubro_id' => $detalle['movirubro_id'],
+                'pago_id' => $pago->id,
+            ]);
+
+            // =================================================================
+            // SNAPSHOT: Pagodetarubro
+            // Guarda el estado del saldo antes y después de la deducción.
+            // =================================================================
+            $movirubro = \App\Models\Movirubro::findOrFail($detalle['movirubro_id']);
+            $saldoAnterior = $movirubro->saldo_rubro;
+            $nuevoSaldo = $saldoAnterior - $detalle['valorfac'];
+
+            Pagodetarubro::create([
+                'valor_rubro' => $detalle['valorfac'],
+                'saldo_anterior' => $saldoAnterior,
+                'saldo_rubro' => $nuevoSaldo,
+                'rubro_id' => $movirubro->rubro_id,
+                'movirubro_id' => $movirubro->id,
+                'registro_id' => $movirubro->registro_id,
+                'pago_id' => $pago->id,
+            ]);
+
+            // =================================================================
+            // AFECTAR SALDO: Actualizar saldo_rubro en movirubros
+            // =================================================================
+            $movirubro->update(['saldo_rubro' => $nuevoSaldo]);
+        }
+
+        // =================================================================
+        // SNAPSHOT: Pagodetaregistros
+        // Guarda los datos de cada registro asociado a los movirubros usados.
+        // =================================================================
+        $this->guardarPagodetaregistros($pago);
+    }
+
+    /**
+     * Crea snapshots de los registros asociados a los movirubros usados en el pago.
+     *
+     * Por cada registro único referenciado:
+     *   1. Carga el registro con sus movirubros.
+     *   2. Toma la dependencia_afectacion del primer movirubro.
+     *   3. Crea el registro Pagodetaregistro con todos los datos del registro.
+     *
+     * @param Pago $pago Instancia del pago
+     */
+    private function guardarPagodetaregistros(Pago $pago): void
+    {
+        // Obtener IDs únicos de registros referenciados por los movirubros
+        $registrosIds = collect($this->detalles)
+            ->map(fn ($d) => \App\Models\Movirubro::find($d['movirubro_id'])->registro_id)
+            ->unique();
+
+        foreach ($registrosIds as $regId) {
+            $registro = Registro::with('movirubros')->find($regId);
+            $primerMovirubro = $registro->movirubros->first();
+
+            Pagodetaregistro::create([
+                'numero_reg' => $registro->numero_reg,
+                'valor_reg' => $registro->valor_reg,
+                'dependencia_afectacion' => $primerMovirubro?->dependencia_afectacion,
+                'fecha_reg' => $registro->fecha_reg,
+                'estado' => $registro->estado,
+                'newplazoejecucion' => $registro->newplazoejecucion,
+                'pago_id' => $pago->id,
+                'tiporegistro_id' => $registro->tiporegistro_id,
+                'registro_id' => $registro->id,
+            ]);
+        }
+    }
+
+    // =====================================================================
+    // MÉTODOS DE MODAL DE DETALLE
+    // =====================================================================
+
+    /**
+     * Abre el modal para agregar una nueva factura.
+     * Limpia los campos del modal antes de mostrarlo.
+     */
+    public function abrirDetalleModal()
+    {
+        $this->reset(['new_numfac', 'new_fechafac', 'new_valorfac', 'new_basefac', 'new_ivafac', 'new_dependencia_id', 'new_uso_id', 'new_movirubro_id']);
+        $this->showDetalleModal = true;
+    }
+
+    /**
+     * Cierra el modal de agregar factura.
+     */
+    public function cerrarDetalleModal()
+    {
+        $this->showDetalleModal = false;
+    }
+
+    // =====================================================================
+    // MÉTODO DE RESET GENERAL
+    // =====================================================================
+
+    /**
+     * Resetea todos los campos del formulario a sus valores por defecto.
+     * Se llama al crear, editar, guardar, actualizar o cerrar modales.
+     *
+     * Reset:
+     *   - Todos las propiedades públicas (mediante $this->reset())
+     *   - Campos de búsqueda de contrato
+     *   - Datos del contrato seleccionado
+     *   - Detalles de facturas
+     *   - Estado de edición de informe
+     *   - Valores viejos de detalles por movirubro (validación de saldo)
+     *   - Estado de última edición
+     */
     private function resetInputFields(): void
     {
         $this->reset();
@@ -539,6 +1309,8 @@ new class extends Component
         $this->editando_informe = false;
         $this->detalles = [];
         $this->showDetalleModal = false;
+        $this->old_detalles_por_movirubro = [];
+        $this->es_ultimo_pago = false;
     }
 };
 ?>
@@ -564,7 +1336,7 @@ new class extends Component
             </div>
         @endif
 
-        {{-- Tabla de listado --}}
+        {{-- Tabla de listado de pagos --}}
         <div class="bg-white dark:bg-gray-800 rounded-sm border border-gray-200 dark:border-gray-700">
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 px-6 py-5 border-b border-gray-200 dark:border-gray-700">
                 <div class="w-full sm:max-w-xs">
@@ -631,7 +1403,7 @@ new class extends Component
                                 </td>
                                 <td class="px-6 py-4 whitespace-nowrap text-center">
                                     <div class="flex items-center justify-center gap-1">
-                                        @if ($pago->status !== 'confirmado')
+                                        @if ($pago->status !== 'confirmado' && $this->esUltimoPagoDelContrato($pago->id))
                                             <button wire:click="edit({{ $pago->id }})" class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-indigo-600 bg-indigo-50 rounded hover:bg-indigo-100 dark:bg-indigo-900/20 dark:text-indigo-400 transition" title="Editar">
                                                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
@@ -648,6 +1420,13 @@ new class extends Component
                                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
                                                 </svg>
                                             </button>
+                                        @elseif ($pago->status !== 'confirmado' && !$this->esUltimoPagoDelContrato($pago->id))
+                                            <span class="inline-flex items-center px-2 py-1 text-xs font-medium text-orange-600 bg-orange-50 rounded dark:bg-orange-900/20 dark:text-orange-400" title="No es el último pago del contrato, no se puede editar">
+                                                <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m0 0v2m0-2h2m-2 0H10m4-6V9a4 4 0 00-8 0v2"/>
+                                                </svg>
+                                                No editable
+                                            </span>
                                         @else
                                             <span class="text-xs text-gray-500 dark:text-gray-400 italic">Solo lectura</span>
                                         @endif
@@ -670,7 +1449,7 @@ new class extends Component
             </div>
         </div>
 
-        {{-- Modal Formulario --}}
+        {{-- Modal Formulario (Crear / Editar Pago) --}}
         <div wire:ignore.self wire:key="form-modal"
             x-data="{ show: @entangle('showFormModal') }"
             x-show="show"
@@ -700,11 +1479,11 @@ new class extends Component
                         </div>
                     @endif
 
-                    {{-- Selección de Contrato --}}
+                    {{-- Sección: Selección de Contrato --}}
                     <div class="mb-6" x-data="{ open: false }" @click.away="open = false">
                         <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Contrato <span class="text-red-500">*</span></label>
                         <div class="relative">
-                            <input type="text" wire:model.live="numcontrato" 
+                            <input type="text" wire:model.live="numcontrato"
                                 wire:keydown.debounce.300ms="buscarContrato"
                                 @focus="open = true"
                                 @keydown.escape="open = false"
@@ -712,7 +1491,7 @@ new class extends Component
                                 placeholder="Digite el número del contrato..."
                                 {{ $editing ? 'disabled' : '' }}
                                 autocomplete="off" />
-                            
+
                             @if ($contrato_encontrado)
                                 <div class="mt-1 flex items-center gap-2 text-sm text-green-600 dark:text-green-400">
                                     <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
@@ -725,7 +1504,7 @@ new class extends Component
                             @if (count($resultados_busqueda) > 0 && !$contrato_encontrado && !$editing)
                                 <div class="absolute z-10 w-full mt-1 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md shadow-lg max-h-60 overflow-auto">
                                     @foreach ($resultados_busqueda as $resultado)
-                                        <button type="button" 
+                                        <button type="button"
                                             wire:click="seleccionarContrato({{ $resultado['id'] }})"
                                             @click="open = false"
                                             class="w-full px-4 py-2 text-left hover:bg-violet-50 dark:hover:bg-violet-900/20 border-b border-gray-100 dark:border-gray-600 last:border-0">
@@ -741,7 +1520,7 @@ new class extends Component
                         <x-input-error for="numcontrato" />
                     </div>
 
-                    {{-- Valores destacados del contrato --}}
+                    {{-- Sección: Valores destacados del contrato --}}
                     @if ($contrato_encontrado)
                         <div class="grid grid-cols-2 gap-3 mb-5">
                             <div class="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-3">
@@ -755,12 +1534,12 @@ new class extends Component
                                 </div>
                                 <p class="text-lg font-bold text-blue-900 dark:text-blue-100">${{ number_format($valor_total_contrato, 0, ',', '.') }}</p>
                             </div>
-                            <div class="rounded-lg p-3 border 
+                            <div class="rounded-lg p-3 border
                                 @if($this->saldoColorClass === 'green') bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800
                                 @elseif($this->saldoColorClass === 'red') bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800
                                 @else bg-gray-50 dark:bg-gray-900/20 border-gray-200 dark:border-gray-800 @endif">
                                 <div class="flex items-center gap-2 mb-1">
-                                    <div class="rounded-md p-1.5 
+                                    <div class="rounded-md p-1.5
                                         @if($this->saldoColorClass === 'green') bg-green-500
                                         @elseif($this->saldoColorClass === 'red') bg-red-500
                                         @else bg-gray-500 @endif">
@@ -768,27 +1547,27 @@ new class extends Component
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
                                         </svg>
                                     </div>
-                                    <span class="text-xs font-medium 
+                                    <span class="text-xs font-medium
                                         @if($this->saldoColorClass === 'green') text-green-700 dark:text-green-400
                                         @elseif($this->saldoColorClass === 'red') text-red-700 dark:text-red-400
                                         @else text-gray-700 dark:text-gray-400 @endif">Saldo</span>
                                 </div>
-                                <p class="text-lg font-bold 
+                                <p class="text-lg font-bold
                                     @if($this->saldoColorClass === 'green') text-green-900 dark:text-green-100
                                     @elseif($this->saldoColorClass === 'red') text-red-900 dark:text-red-100
                                     @else text-gray-900 dark:text-gray-100 @endif">${{ number_format($saldo_contrato, 0, ',', '.') }}</p>
                                 @if ($valor_total_contrato > 0)
                                     <div class="mt-1.5">
-                                        <div class="w-full rounded-full h-1.5 
+                                        <div class="w-full rounded-full h-1.5
                                             @if($this->saldoColorClass === 'green') bg-green-200 dark:bg-green-800
                                             @elseif($this->saldoColorClass === 'red') bg-red-200 dark:bg-red-800
                                             @else bg-gray-200 dark:bg-gray-800 @endif">
-                                            <div class="rounded-full h-1.5 transition-all duration-300 
+                                            <div class="rounded-full h-1.5 transition-all duration-300
                                                 @if($this->saldoColorClass === 'green') bg-green-500
                                                 @elseif($this->saldoColorClass === 'red') bg-red-500
                                                 @else bg-gray-500 @endif" style="width: {{ min($this->saldoPorcentaje, 100) }}%"></div>
                                         </div>
-                                        <p class="text-[10px] mt-0.5 
+                                        <p class="text-[10px] mt-0.5
                                             @if($this->saldoColorClass === 'green') text-green-600 dark:text-green-400
                                             @elseif($this->saldoColorClass === 'red') text-red-600 dark:text-red-400
                                             @else text-gray-600 dark:text-gray-400 @endif">{{ $this->saldoPorcentaje }}%</p>
@@ -798,7 +1577,7 @@ new class extends Component
                         </div>
                     @endif
 
-                    {{-- Datos del pago --}}
+                    {{-- Sección: Datos del pago --}}
                     <div class="border-l-4 border-violet-500 bg-violet-50/50 dark:bg-violet-900/10 rounded-r-lg p-4 mb-6">
                         <h3 class="text-sm font-semibold text-violet-700 dark:text-violet-400 mb-3">Datos del Pago</h3>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -820,14 +1599,14 @@ new class extends Component
                             <div>
                                 <x-label for="informe_pert" value="Informe al que pertenece" />
                                 <div class="flex gap-2">
-                                    <input type="text" wire:model="informe_pert" 
-                                        class="flex-1 rounded-md border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 focus:border-violet-500 focus:ring-violet-500 {{ $editando_informe ? 'bg-white dark:bg-gray-700' : 'bg-gray-100 dark:bg-gray-600' }}" 
+                                    <input type="text" wire:model="informe_pert"
+                                        class="flex-1 rounded-md border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 focus:border-violet-500 focus:ring-violet-500 {{ $editando_informe ? 'bg-white dark:bg-gray-700' : 'bg-gray-100 dark:bg-gray-600' }}"
                                         {{ $editando_informe ? '' : 'readonly' }} />
-                                    <button type="button" wire:click="toggleEditarInforme" 
+                                    <button type="button" wire:click="toggleEditarInforme"
                                         class="px-3 py-2 rounded-md text-sm font-medium transition
-                                            @if($editando_informe) 
+                                            @if($editando_informe)
                                                 bg-green-500 hover:bg-green-600 text-white
-                                            @else 
+                                            @else
                                                 bg-gray-200 dark:bg-gray-600 hover:bg-gray-300 dark:hover:bg-gray-500 text-gray-700 dark:text-gray-300
                                             @endif">
                                         @if($editando_informe)
@@ -846,7 +1625,7 @@ new class extends Component
                         </div>
                     </div>
 
-                    {{-- Registros del contrato --}}
+                    {{-- Sección: Registros del contrato --}}
                     @if ($contrato_encontrado && count($registros) > 0)
                         <div class="border-l-4 border-blue-500 bg-blue-50/50 dark:bg-blue-900/10 rounded-r-lg p-4">
                             <h3 class="text-sm font-semibold text-blue-700 dark:text-blue-400 mb-3">Registros del Contrato</h3>
@@ -896,9 +1675,7 @@ new class extends Component
                         </div>
                     @endif
 
-                    {{-- ======================================== --}}
-                    {{-- DETALLE DE PAGO DE FACTURAS --}}
-                    {{-- ======================================== --}}
+                    {{-- Sección: Detalle de Facturas --}}
                     @if ($contrato_encontrado)
                         <div class="border-l-4 border-orange-500 bg-orange-50/50 dark:bg-orange-900/10 rounded-r-lg p-4 mb-6">
                             <div class="flex items-center justify-between mb-3">
@@ -911,6 +1688,12 @@ new class extends Component
                                 </button>
                             </div>
 
+                            @if ($errors->has('detalles'))
+                                <div class="mb-3 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-900/30 dark:text-red-400">
+                                    {{ $errors->first('detalles') }}
+                                </div>
+                            @endif
+
                             @if (count($detalles) > 0)
                                 <div class="overflow-x-auto">
                                     <table class="w-full text-xs">
@@ -920,6 +1703,8 @@ new class extends Component
                                                 <th class="px-2 py-1 text-left">N° Factura</th>
                                                 <th class="px-2 py-1 text-left">Fecha</th>
                                                 <th class="px-2 py-1 text-right">Valor</th>
+                                                <th class="px-2 py-1 text-right">Base</th>
+                                                <th class="px-2 py-1 text-right">IVA</th>
                                                 <th class="px-2 py-1 text-left">Dependencia</th>
                                                 <th class="px-2 py-1 text-left">Uso</th>
                                                 <th class="px-2 py-1 text-left">Rubro</th>
@@ -933,6 +1718,8 @@ new class extends Component
                                                     <td class="px-2 py-2 font-medium">{{ $detalle['numfac'] }}</td>
                                                     <td class="px-2 py-2">{{ \Carbon\Carbon::parse($detalle['fechafac'])->format('d/m/Y') }}</td>
                                                     <td class="px-2 py-2 text-right font-medium">${{ number_format($detalle['valorfac'], 0, ',', '.') }}</td>
+                                                    <td class="px-2 py-2 text-right">${{ number_format($detalle['basefac'], 0, ',', '.') }}</td>
+                                                    <td class="px-2 py-2 text-right">${{ number_format($detalle['ivafac'], 0, ',', '.') }}</td>
                                                     <td class="px-2 py-2">{{ $detalle['dependencia_nombre'] }}</td>
                                                     <td class="px-2 py-2">{{ $detalle['uso_nombre'] }}</td>
                                                     <td class="px-2 py-2 text-gray-500">{{ $detalle['movirubro_info'] }}</td>
@@ -950,6 +1737,8 @@ new class extends Component
                                             <tr class="font-semibold bg-gray-50 dark:bg-gray-700/50">
                                                 <td colspan="3" class="px-2 py-2 text-right">TOTAL:</td>
                                                 <td class="px-2 py-2 text-right">${{ number_format(collect($detalles)->sum('valorfac'), 0, ',', '.') }}</td>
+                                                <td class="px-2 py-2 text-right">${{ number_format(collect($detalles)->sum('basefac'), 0, ',', '.') }}</td>
+                                                <td class="px-2 py-2 text-right">${{ number_format(collect($detalles)->sum('ivafac'), 0, ',', '.') }}</td>
                                                 <td colspan="4"></td>
                                             </tr>
                                         </tfoot>
@@ -1024,6 +1813,16 @@ new class extends Component
                             <x-label for="new_valorfac" value="Valor Factura *" />
                             <x-input id="new_valorfac" type="number" step="0.01" wire:model="new_valorfac" class="w-full" />
                             <x-input-error for="new_valorfac" />
+                        </div>
+                        <div>
+                            <x-label for="new_basefac" value="Base Gravable *" />
+                            <x-input id="new_basefac" type="number" step="0.01" wire:model="new_basefac" class="w-full" />
+                            <x-input-error for="new_basefac" />
+                        </div>
+                        <div>
+                            <x-label for="new_ivafac" value="IVA *" />
+                            <x-input id="new_ivafac" type="number" step="0.01" wire:model="new_ivafac" class="w-full" />
+                            <x-input-error for="new_ivafac" />
                         </div>
                         <div>
                             <x-label for="new_dependencia_id" value="Dependencia *" />

@@ -16,7 +16,9 @@ new class extends Component
     #[Computed]
     public function contratos()
     {
-        return Contrato::with(['proveedor', 'registros.tiporegistro'])
+        return Contrato::with(['proveedor', 'registros.tiporegistro', 'registros.movirubros.rubro'])
+            ->select('contratos.*')
+            ->selectRaw('(SELECT COALESCE(SUM(total_pago), 0) FROM pagos WHERE pagos.contrato_id = contratos.id) as total_pagos_calc')
             ->where('numcontrato', 'like', '%' . $this->search . '%')
             ->orWhereHas('proveedor', fn ($q) => $q->where('nombre', 'like', '%' . $this->search . '%'))
             ->orderBy($this->sortField, $this->sortDirection)
@@ -39,27 +41,48 @@ new class extends Component
     }
 
     /**
-     * Get the initial value from the "Primer Registro" of a contract.
+     * Get the total value of a contract (Initial + Aditions).
+     * Primer Registro = initial value, Adicion = additional value.
      */
     public function getValorInicial(Contrato $contrato): float
     {
-        $primerRegistro = $contrato->registros->firstWhere('tiporegistro_id', 1);
-        return $primerRegistro ? $primerRegistro->valor_reg : 0;
+        $valorInicial = 0;
+        $adiciones = 0;
+
+        foreach ($contrato->registros as $registro) {
+            if ($registro->tiporegistro_id == 1) { // Primer Registro
+                $valorInicial = $registro->valor_reg;
+            } elseif ($registro->tiporegistro_id == 2) { // Adición
+                $adiciones += $registro->valor_reg;
+            }
+        }
+
+        return $valorInicial + $adiciones;
     }
 
     /**
-     * Calculate the saldo (balance) of a contract based on its registros.
-     * Primer Registro and Adicion add to the balance, Reduccion subtracts.
+     * Get the total paid (total facturado) for a contract.
+     * Uses subquery calculated by the database (optimized).
+     */
+    public function getTotalPagos(Contrato $contrato): float
+    {
+        return (float) ($contrato->total_pagos_calc ?? 0);
+    }
+
+    /**
+     * Calculate the saldo (balance) of a contract from movirubros.
+     *
+     * The saldo is the sum of all saldo_rubro from movirubros,
+     * because that's where payments are deducted.
+     * If calculated from registros, it wouldn't reflect payments made.
      */
     public function calcularSaldo(Contrato $contrato): float
     {
         $saldo = 0;
 
         foreach ($contrato->registros as $registro) {
-            if ($registro->tiporegistro_id == 3) { // Reduccion
-                $saldo -= $registro->valor_reg;
-            } else { // Primer Registro or Adicion
-                $saldo += $registro->valor_reg;
+            foreach ($registro->movirubros as $movirubro) {
+                $saldo += $movirubro->saldo_rubro;
             }
         }
 
@@ -105,7 +128,7 @@ new class extends Component
     }
 
     /**
-     * Get the percentage of saldo remaining.
+     * Get the percentage of saldo remaining (porcentaje por ejecutar).
      */
     public function getPorcentaje(float $valorInicial, float $saldo): float
     {
@@ -114,6 +137,21 @@ new class extends Component
         }
 
         return round(($saldo / $valorInicial) * 100, 1);
+    }
+
+    /**
+     * Get the percentage executed (porcentaje ejecutado).
+     * This is the opposite of getPorcentaje: 100 - remaining.
+     */
+    public function getPorcentajeEjecutado(float $valorInicial, float $saldo): float
+    {
+        if ($valorInicial <= 0) {
+            return 0;
+        }
+
+        $porcentajeRestante = ($saldo / $valorInicial) * 100;
+
+        return round(100 - $porcentajeRestante, 1);
     }
 };
 ?>
@@ -131,12 +169,16 @@ new class extends Component
         {{-- Legend --}}
         <div class="mb-6 flex flex-wrap gap-4">
             <div class="flex items-center gap-2">
-                <span class="w-3 h-3 rounded-full bg-green-500"></span>
-                <span class="text-sm text-gray-600 dark:text-gray-400">Saldo > 50%</span>
+                <span class="w-3 h-3 rounded-full bg-blue-500"></span>
+                <span class="text-sm text-gray-600 dark:text-gray-400">Ejecutado</span>
+            </div>
+            <div class="flex items-center gap-2">
+                <span class="w-3 h-3 rounded-full bg-orange-500"></span>
+                <span class="text-sm text-gray-600 dark:text-gray-400">Por ejecutar (>50%)</span>
             </div>
             <div class="flex items-center gap-2">
                 <span class="w-3 h-3 rounded-full bg-red-500"></span>
-                <span class="text-sm text-gray-600 dark:text-gray-400">Saldo ≤ 50%</span>
+                <span class="text-sm text-gray-600 dark:text-gray-400">Por ejecutar (≤50%)</span>
             </div>
         </div>
 
@@ -166,20 +208,23 @@ new class extends Component
                                     <span class="ml-1">{{ $sortDirection === 'asc' ? '↑' : '↓' }}</span>
                                 @endif
                             </th>
-                            <th class="px-6 py-4 text-center">Registros</th>
+                            <th class="px-6 py-4 text-right">Total Pagos</th>
                             <th class="px-6 py-4 text-right">Saldo</th>
-                            <th class="px-6 py-4 text-center">%</th>
+                            <th class="px-6 py-4 text-center">% Ejecutado</th>
                             <th class="px-6 py-4 text-center">Estado</th>
+                            <th class="px-6 py-4 text-center">Registros</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
                         @forelse ($this->contratos as $contrato)
                             @php
                                 $valorInicial = $this->getValorInicial($contrato);
+                                $totalPagos = $this->getTotalPagos($contrato);
                                 $saldo = $this->calcularSaldo($contrato);
+                                $porcentajeRestante = $this->getPorcentaje($valorInicial, $saldo);
+                                $porcentajeEjecutado = $this->getPorcentajeEjecutado($valorInicial, $saldo);
                                 $colorClass = $this->getColorClass($valorInicial, $saldo);
                                 $barColorClass = $this->getBarColorClass($valorInicial, $saldo);
-                                $porcentaje = $this->getPorcentaje($valorInicial, $saldo);
                             @endphp
                             <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50">
                                 <td class="px-6 py-4 whitespace-nowrap font-medium text-gray-900 dark:text-gray-100">
@@ -194,10 +239,8 @@ new class extends Component
                                 <td class="px-6 py-4 whitespace-nowrap text-right font-medium">
                                     ${{ number_format($valorInicial, 0, ',', '.') }}
                                 </td>
-                                <td class="px-6 py-4 whitespace-nowrap text-center">
-                                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300">
-                                        {{ $contrato->registros->count() }}
-                                    </span>
+                                <td class="px-6 py-4 whitespace-nowrap text-right font-medium text-blue-600 dark:text-blue-400">
+                                    ${{ number_format($totalPagos, 0, ',', '.') }}
                                 </td>
                                 <td class="px-6 py-4 whitespace-nowrap text-right">
                                     <span class="inline-flex items-center px-3 py-1 rounded-lg text-sm font-bold {{ $colorClass }}">
@@ -206,10 +249,11 @@ new class extends Component
                                 </td>
                                 <td class="px-6 py-4 whitespace-nowrap">
                                     <div class="flex flex-col items-center gap-1">
-                                        <span class="text-xs font-medium {{ $colorClass }}">{{ $porcentaje }}%</span>
+                                        <span class="text-xs font-medium text-blue-600 dark:text-blue-400">{{ $porcentajeEjecutado }}% ejecutado</span>
                                         <div class="w-16 h-2 bg-gray-200 dark:bg-gray-600 rounded-full overflow-hidden">
-                                            <div class="h-full {{ $barColorClass }} transition-all duration-300" style="width: {{ min($porcentaje, 100) }}%"></div>
+                                            <div class="h-full transition-all duration-300 {{ $porcentajeRestante <= 50 ? 'bg-red-500' : 'bg-blue-500' }}" style="width: {{ min($porcentajeEjecutado, 100) }}%"></div>
                                         </div>
+                                        <span class="text-[10px] {{ $porcentajeRestante <= 50 ? 'text-red-500 dark:text-red-400 font-medium' : 'text-orange-500 dark:text-orange-400' }}">{{ $porcentajeRestante }}% por ejecutar</span>
                                     </div>
                                 </td>
                                 <td class="px-6 py-4 whitespace-nowrap text-center">
@@ -223,10 +267,15 @@ new class extends Component
                                         </span>
                                     @endif
                                 </td>
+                                <td class="px-6 py-4 whitespace-nowrap text-center">
+                                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300">
+                                        {{ $contrato->registros->count() }}
+                                    </span>
+                                </td>
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="8" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                                <td colspan="9" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                                     No se encontraron contratos.
                                 </td>
                             </tr>

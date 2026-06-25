@@ -33,6 +33,7 @@ new class extends Component
     public $proveedor_id;
     public $tipocontrato_id;
     public $contrainter_id;
+    public $tipootro = 'comercial';
 
     public $confirmDeleteId = null;
     public $editing = false;
@@ -109,6 +110,7 @@ new class extends Component
             'proveedor_id' => 'required|exists:proveedors,id',
             'tipocontrato_id' => 'required|exists:tipocontratos,id',
             'contrainter_id' => 'required|exists:contrainters,id',
+            'tipootro' => 'required|in:comercial,servicio',
         ]);
 
         $data = $this->getFormData();
@@ -142,6 +144,7 @@ new class extends Component
         $this->proveedor_id = $contrato->proveedor_id;
         $this->tipocontrato_id = $contrato->tipocontrato_id;
         $this->contrainter_id = $contrato->contrainter_id;
+        $this->tipootro = $contrato->tipootro;
 
         $this->editing = true;
         $this->showFormModal = true;
@@ -166,6 +169,7 @@ new class extends Component
             'proveedor_id' => 'required|exists:proveedors,id',
             'tipocontrato_id' => 'required|exists:tipocontratos,id',
             'contrainter_id' => 'required|exists:contrainters,id',
+            'tipootro' => 'required|in:comercial,servicio',
         ]);
 
         $contrato = Contrato::findOrFail($this->contrato_id);
@@ -232,6 +236,7 @@ new class extends Component
             'proveedor_id' => $this->proveedor_id,
             'tipocontrato_id' => $this->tipocontrato_id,
             'contrainter_id' => $this->contrainter_id,
+            'tipootro' => $this->tipootro,
         ];
     }
 
@@ -254,6 +259,7 @@ new class extends Component
         $this->proveedor_id = null;
         $this->tipocontrato_id = null;
         $this->contrainter_id = null;
+        $this->tipootro = 'comercial';
     }
 };
 ?>
@@ -306,7 +312,7 @@ new class extends Component
                                 @endif
                             </th>
                             <th class="px-6 py-4 text-left">Proveedor</th>
-                            <th class="px-6 py-4 text-left">Tipo Contrato</th>
+                            <th class="px-6 py-4 text-left">Modalidad </th>
                             <th wire:click="sortBy('fechacontrato')" class="cursor-pointer px-6 py-4 text-left">
                                 Fecha
                                 @if ($sortField === 'fechacontrato')
@@ -428,7 +434,7 @@ new class extends Component
                                     <x-input-error for="proveedor_id" />
                                 </div>
                                 <div>
-                                    <label for="tipocontrato_id" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Tipo Contrato <span class="text-red-500">*</span></label>
+                                    <label for="tipocontrato_id" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Modalidad Contrato <span class="text-red-500">*</span></label>
                                     <select id="tipocontrato_id" wire:model="tipocontrato_id" class="w-full form-select rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-300 focus:border-violet-500 focus:ring-violet-500">
                                         <option value="">Seleccione...</option>
                                         @foreach ($this->tipocontratos as $tipo)
@@ -498,6 +504,20 @@ new class extends Component
                                     <x-label for="expediente_orfeo" value="Expediente ORFEO" />
                                     <x-input id="expediente_orfeo" type="text" wire:model="expediente_orfeo" class="w-full" />
                                     <x-input-error for="expediente_orfeo" />
+                                </div>
+                                <div>
+                                    <x-label for="aplicar_a" value="Tipo de Contrato" />
+                                    <div class="flex gap-4 mt-1">
+                                        <label class="flex items-center gap-1.5">
+                                            <input type="radio" wire:model="tipootro" value="comercial" class="text-violet-500 focus:ring-violet-500" />
+                                            <span class="text-sm text-gray-700 dark:text-gray-300">Comercial</span>
+                                        </label>
+                                        <label class="flex items-center gap-1.5">
+                                            <input type="radio" wire:model="tipootro" value="servicio" class="text-violet-500 focus:ring-violet-500" />
+                                            <span class="text-sm text-gray-700 dark:text-gray-300">Servicio</span>
+                                        </label>
+                                    </div>
+                                    <x-input-error for="tipootro" />
                                 </div>
                             </div>
                         </div>
